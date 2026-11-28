@@ -65,7 +65,8 @@ vaults:
 | `resources` | 20m/50Mi → 500m/256Mi | per-vault container resources |
 | `keel.enabled` | `false` | keel registry-poll auto-redeploy |
 | `alerts.enabled` | `false` | quant Alert CRs (needs the CRD) |
-| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
+| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, quarantineBacklogThreshold?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
+| `vaults[].quarantineBacklogThreshold` | `0` | quarantined files a vault tolerates before the `quarantine-backlog-warning` alert fires. Default `0` alerts on any quarantined file; raise it to tolerate a known by-design backlog. `0` is indistinguishable from unset because Helm's `default` treats `0` as empty, so the default must stay `0` |
 | `vaults[].vaultApi.url` | `""` (off) | vault-api base URL, e.g. `http://vault-api-personal:9090`. Set it on a vault-write instance to resolve pull conflicts through vault-api's merge rules; empty keeps the YAML-only resolver |
 
 ## vault-api merge resolver (`vaults[].vaultApi.url`)

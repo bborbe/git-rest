@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: make the quarantine-backlog alert threshold a per-vault chart value, defaulting to today's behaviour
+
 ## v0.46.1
 
 - chore: remove stale vulnerability ignore IDs that no longer apply
