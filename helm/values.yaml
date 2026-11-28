@@ -85,6 +85,11 @@ alerts:
 #     - name: openclaw
 #       repoUrl: git@github.com:bborbe/obsidian-openclaw.git
 #       writeMode: true                      # false/omitted = read-only (puller only)
+#       # Optional: quarantined files the vault tolerates before the backlog alert
+#       # fires. Default 0 = alert on any quarantined file. Raise it to tolerate a
+#       # known by-design backlog (e.g. 1). 0 is indistinguishable from unset
+#       # because Helm's `default` treats 0 as empty, so the default must stay 0.
+#       quarantineBacklogThreshold: 0
 #       existingSecret: vault-obsidian-openclaw   # keys: ssh-key, gateway-secret, sentry-dsn
 #       # Optional, writeMode only: resolve pull conflicts through vault-api's
 #       # merge rules. VAULT_API_SECRET is taken from this vault's own

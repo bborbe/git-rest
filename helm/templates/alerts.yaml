@@ -62,9 +62,9 @@ metadata:
 spec:
   annotations:
     summary: {{ $name }} has quarantined files waiting
-    description: 'git-rest in {{ $name }} has files sitting in _conflicts/ for more than 1h — inspect _conflicts/ in the pod, repair or deliberately discard the file, then remove it so the backlog is counted down'
+    description: 'git-rest in {{ $name }} has files sitting in _conflicts/ for more than 1h — the alert fires once the backlog exceeds {{ $vault.quarantineBacklogThreshold | default 0 }} — inspect _conflicts/ in the pod, repair or deliberately discard the file, then remove it so the backlog is counted down'
   expression: |-
-    git_rest_quarantined_backlog{app="{{ $name }}"} > 0
+    git_rest_quarantined_backlog{app="{{ $name }}"} > {{ $vault.quarantineBacklogThreshold | default 0 }}
   for: 1h
   labels:
     severity: warning

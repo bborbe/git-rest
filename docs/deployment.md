@@ -226,9 +226,9 @@ Quarantined files accumulate under `_conflicts/` in the served repo until an ope
 | `git_rest_quarantine_cause_total{cause}` | Monotonic counter over lifetime quarantine events, labelled by the resolver branch that caused the quarantine: `declined` (deliberate vault-api decline), `break` (merge request error), `no_three_sides`, `empty_content`, `other`. |
 | `git_rest_quarantined_backlog` | Gauge: regular files currently under `_conflicts/`, counted recursively. Refreshed once per pull cycle. A missing `_conflicts/` directory reports 0; an unreadable one reports 0 and logs one WARN, and never fails a pull. |
 
-Every vault with `alerts.enabled=true` also gets an alert, `VaultObsidian<Realm>QuarantineBacklog`: `git_rest_quarantined_backlog{app="vault-obsidian-<name>"} > 0` for `1h`, severity `warning`. The one-hour window keeps a single transient quarantine event from paging an operator who is already handling it.
+Every vault with `alerts.enabled=true` also gets an alert, `VaultObsidian<Realm>QuarantineBacklog`: `git_rest_quarantined_backlog{app="vault-obsidian-<name>"} > <threshold>` for `1h`, severity `warning`. The threshold is the per-vault chart value `quarantineBacklogThreshold`, default `0` (alert on any quarantined file); raising it tolerates a known by-design backlog. The one-hour window keeps a single transient quarantine event from paging an operator who is already handling it.
 
-To drain: inspect `_conflicts/` inside the pod, repair the file or deliberately discard it, then remove it from the repo. The gauge follows the directory, so a removal is reflected on the next pull cycle and the alert clears once the count returns to zero. Quarantine surfaces and preserves; the drain is a signal, not an automatic repair.
+To drain: inspect `_conflicts/` inside the pod, repair the file or deliberately discard it, then remove it from the repo. The gauge follows the directory, so a removal is reflected on the next pull cycle and the alert clears once the count falls to or below the vault's threshold (zero by default). Quarantine surfaces and preserves; the drain is a signal, not an automatic repair.
 
 ## Operational notes
 
