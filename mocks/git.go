@@ -4,6 +4,7 @@ package mocks
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/bborbe/git-rest/pkg/git"
 )
@@ -135,6 +136,19 @@ type FakeGit struct {
 	}
 	initReturnsOnCall map[int]struct {
 		result1 error
+	}
+	LastGarbageCollectStub        func(context.Context) (time.Time, error)
+	lastGarbageCollectMutex       sync.RWMutex
+	lastGarbageCollectArgsForCall []struct {
+		arg1 context.Context
+	}
+	lastGarbageCollectReturns struct {
+		result1 time.Time
+		result2 error
+	}
+	lastGarbageCollectReturnsOnCall map[int]struct {
+		result1 time.Time
+		result2 error
 	}
 	ListClaimRefsStub        func(context.Context, string) ([]git.ClaimRef, error)
 	listClaimRefsMutex       sync.RWMutex
@@ -933,6 +947,70 @@ func (fake *FakeGit) InitReturnsOnCall(i int, result1 error) {
 	fake.initReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *FakeGit) LastGarbageCollect(arg1 context.Context) (time.Time, error) {
+	fake.lastGarbageCollectMutex.Lock()
+	ret, specificReturn := fake.lastGarbageCollectReturnsOnCall[len(fake.lastGarbageCollectArgsForCall)]
+	fake.lastGarbageCollectArgsForCall = append(fake.lastGarbageCollectArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.LastGarbageCollectStub
+	fakeReturns := fake.lastGarbageCollectReturns
+	fake.recordInvocation("LastGarbageCollect", []interface{}{arg1})
+	fake.lastGarbageCollectMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeGit) LastGarbageCollectCallCount() int {
+	fake.lastGarbageCollectMutex.RLock()
+	defer fake.lastGarbageCollectMutex.RUnlock()
+	return len(fake.lastGarbageCollectArgsForCall)
+}
+
+func (fake *FakeGit) LastGarbageCollectCalls(stub func(context.Context) (time.Time, error)) {
+	fake.lastGarbageCollectMutex.Lock()
+	defer fake.lastGarbageCollectMutex.Unlock()
+	fake.LastGarbageCollectStub = stub
+}
+
+func (fake *FakeGit) LastGarbageCollectArgsForCall(i int) context.Context {
+	fake.lastGarbageCollectMutex.RLock()
+	defer fake.lastGarbageCollectMutex.RUnlock()
+	argsForCall := fake.lastGarbageCollectArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeGit) LastGarbageCollectReturns(result1 time.Time, result2 error) {
+	fake.lastGarbageCollectMutex.Lock()
+	defer fake.lastGarbageCollectMutex.Unlock()
+	fake.LastGarbageCollectStub = nil
+	fake.lastGarbageCollectReturns = struct {
+		result1 time.Time
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) LastGarbageCollectReturnsOnCall(i int, result1 time.Time, result2 error) {
+	fake.lastGarbageCollectMutex.Lock()
+	defer fake.lastGarbageCollectMutex.Unlock()
+	fake.LastGarbageCollectStub = nil
+	if fake.lastGarbageCollectReturnsOnCall == nil {
+		fake.lastGarbageCollectReturnsOnCall = make(map[int]struct {
+			result1 time.Time
+			result2 error
+		})
+	}
+	fake.lastGarbageCollectReturnsOnCall[i] = struct {
+		result1 time.Time
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *FakeGit) ListClaimRefs(arg1 context.Context, arg2 string) ([]git.ClaimRef, error) {

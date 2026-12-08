@@ -167,6 +167,11 @@ type Git interface {
 	// GarbageCollect runs one `git gc`. It does not take the operation mutex, so
 	// file reads and writes continue while it runs.
 	GarbageCollect(ctx context.Context) error
+	// LastGarbageCollect returns when GarbageCollect last succeeded, read from a
+	// marker file inside .git so the schedule survives a restart. A repository
+	// with no marker gets one stamped now: its first gc is then one full interval
+	// away rather than at startup.
+	LastGarbageCollect(ctx context.Context) (time.Time, error)
 	// ConfigureClaimMirror configures the clone's origin fetch to carry the claim
 	// namespace into refs/claim-mirror/* and enables remote.origin.prune. It is
 	// idempotent and must never abort startup on failure.
@@ -2958,7 +2963,55 @@ func (g *git) GarbageCollect(ctx context.Context) error {
 		g.metrics.IncGitOperationError("gc")
 		return errors.Wrap(ctx, err, "git gc")
 	}
+	if err := g.stampGarbageCollect(ctx); err != nil {
+		return errors.Wrap(ctx, err, "record gc time")
+	}
 	return nil
+}
+
+// gcMarkerName is the file inside .git whose modification time records the
+// last successful GarbageCollect. It lives in .git so it is never committed
+// and shares the repository's volume, which is what makes it survive a restart.
+const gcMarkerName = "git-rest-gc-last-run"
+
+func (g *git) gcMarkerPath() string {
+	return filepath.Join(g.repoPath, ".git", gcMarkerName)
+}
+
+// stampGarbageCollect sets the marker's modification time to now, creating it
+// when absent.
+func (g *git) stampGarbageCollect(ctx context.Context) error {
+	path := g.gcMarkerPath()
+	// #nosec G304 -- path is the repository's own .git directory plus a constant name
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "open gc marker %s", path)
+	}
+	if err := file.Close(); err != nil {
+		return errors.Wrapf(ctx, err, "close gc marker %s", path)
+	}
+	now := time.Time(g.currentDateTimeGetter.Now())
+	if err := os.Chtimes(path, now, now); err != nil {
+		return errors.Wrapf(ctx, err, "set gc marker time %s", path)
+	}
+	return nil
+}
+
+// LastGarbageCollect returns the marker's modification time. When the marker
+// does not exist it is created with the current time and that time is returned.
+func (g *git) LastGarbageCollect(ctx context.Context) (time.Time, error) {
+	path := g.gcMarkerPath()
+	info, err := os.Stat(path)
+	if err == nil {
+		return info.ModTime(), nil
+	}
+	if !os.IsNotExist(err) {
+		return time.Time{}, errors.Wrapf(ctx, err, "stat gc marker %s", path)
+	}
+	if err := g.stampGarbageCollect(ctx); err != nil {
+		return time.Time{}, err
+	}
+	return time.Time(g.currentDateTimeGetter.Now()), nil
 }
 
 // hasRemote reports whether the repository has at least one configured remote.

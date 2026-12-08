@@ -168,7 +168,7 @@ startupProbe:
 
 ### Garbage collection
 
-git-rest disables git's auto-maintenance at startup (`gc.auto=0`, `maintenance.auto=false` in the repository config) and runs one `git gc` every `--gc-interval` (default `24h`; `0` disables it). git's own triggers are evaluated inside every commit, fetch and merge, and on a large repository in a CPU-limited container they can start one gc after another; a fixed schedule cannot. The first run happens one full interval after start, never at startup. Each run logs `git-rest: scheduled gc started` and `git-rest: scheduled gc finished` (or `scheduled gc failed`), does not block file reads or writes, and is timed in `git_rest_git_operation_duration_seconds{operation="gc"}`.
+git-rest disables git's auto-maintenance at startup (`gc.auto=0`, `maintenance.auto=false` in the repository config) and runs one `git gc` every `--gc-interval` (default `24h`; `0` disables it). git's own triggers are evaluated inside every commit, fetch and merge, and on a large repository in a CPU-limited container they can start one gc after another; a fixed schedule cannot. The schedule is anchored on the last successful gc, recorded as the modification time of `.git/git-rest-gc-last-run`, and not on process start, so a pod restarted more often than the interval still collects: after a restart it waits only the remainder of the interval, and runs at once when the last gc is older than that. A repository with no record is stamped at first start, which puts its first gc one full interval away. Each run logs `git-rest: scheduled gc started` and `git-rest: scheduled gc finished` (or `scheduled gc failed`), does not block file reads or writes, and is timed in `git_rest_git_operation_duration_seconds{operation="gc"}`.
 
 ### Resources
 

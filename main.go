@@ -682,7 +682,7 @@ func (a *application) createGitRefresher(gitClient git.Git) run.Func {
 // auto-maintenance is disabled at startup, so this is the only gc that runs.
 func (a *application) createGarbageCollector(gitClient git.Git) run.Func {
 	return func(ctx context.Context) error {
-		return gc.New(gitClient, a.GCInterval).Run(ctx)
+		return gc.New(gitClient, a.GCInterval, libtime.NewCurrentDateTime()).Run(ctx)
 	}
 }
 

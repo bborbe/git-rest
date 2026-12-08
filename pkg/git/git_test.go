@@ -2327,6 +2327,63 @@ var _ = Describe("Git maintenance control", func() {
 			Expect(g.GarbageCollect(ctx)).NotTo(Succeed())
 		})
 	})
+
+	Describe("LastGarbageCollect", func() {
+		markerPath := func() string {
+			return filepath.Join(repoDir, ".git", "git-rest-gc-last-run")
+		}
+
+		It("stamps a repository that never ran a gc with the current time", func() {
+			before := time.Now().Add(-time.Second)
+
+			last, err := g.LastGarbageCollect(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(last).To(BeTemporally(">=", before))
+			Expect(markerPath()).To(BeAnExistingFile())
+		})
+
+		It("returns the recorded time across restarts without moving it", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+
+			first, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			second, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(first).To(BeTemporally("==", recorded))
+			Expect(second).To(BeTemporally("==", recorded))
+		})
+
+		It("moves forward when a gc succeeds", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).To(Succeed())
+
+			last, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(last).To(BeTemporally(">", recorded.Add(35*time.Hour)))
+		})
+
+		It("stays put when a gc fails", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+			// A corrupt HEAD makes git gc fail while .git and the marker remain.
+			Expect(os.WriteFile(filepath.Join(repoDir, ".git", "HEAD"), []byte("garbage"), 0o600)).
+				To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).NotTo(Succeed())
+
+			info, err := os.Stat(markerPath())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.ModTime()).To(BeTemporally("==", recorded))
+		})
+	})
 })
 
 var _ = Describe("Pull of an already-quarantined conflicted path (spec 023)", func() {
