@@ -20,10 +20,6 @@ logLevel: "2"
 # Background puller fetch+rebase interval.
 pullInterval: "30s"
 
-# How often git-rest runs git gc. git's own auto-maintenance is disabled at
-# startup, so this is the only gc that runs. "0" disables it.
-gcInterval: "24h"
-
 # startupProbe budget for the INITIAL CLONE. git-rest clones before it starts
 # listening, so until the clone finishes there is no HTTP server to probe and
 # nothing suppresses liveness — without this probe a slow clone is killed mid-way

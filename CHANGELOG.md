@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: disable git's auto-maintenance (`gc.auto=0`, `maintenance.auto=false`) at startup and run `git gc` on git-rest's own schedule (`--gc-interval`, default `24h`, helm `gcInterval`), so a large repository can no longer run gc back to back and starve the container of CPU
+- fix: disable git's auto-maintenance (`gc.auto=0`, `maintenance.auto=false`) at startup and run `git gc` on git-rest's own schedule (`--gc-interval` / `GC_INTERVAL`, default `24h`), so a large repository can no longer run gc back to back and starve the container of CPU
 
 ## v0.47.1
 
