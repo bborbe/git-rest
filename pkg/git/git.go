@@ -160,6 +160,13 @@ type Git interface {
 	Clone(ctx context.Context, remoteURL RemoteURL) error
 	ConfigureUser(ctx context.Context, name string, email string) error
 	ConfigurePackMemory(ctx context.Context) error
+	// ConfigureMaintenance turns off git's own auto-maintenance in the repository
+	// config, so no git command starts a gc on its own. GarbageCollect is then the
+	// only thing that runs one.
+	ConfigureMaintenance(ctx context.Context) error
+	// GarbageCollect runs one `git gc`. It does not take the operation mutex, so
+	// file reads and writes continue while it runs.
+	GarbageCollect(ctx context.Context) error
 	// ConfigureClaimMirror configures the clone's origin fetch to carry the claim
 	// namespace into refs/claim-mirror/* and enables remote.origin.prune. It is
 	// idempotent and must never abort startup on failure.
@@ -2898,6 +2905,58 @@ func (g *git) ConfigurePackMemory(ctx context.Context) error {
 		if err := g.runCmd(ctx, g.repoPath, "config", entry.key, entry.value); err != nil {
 			return errors.Wrapf(ctx, err, "set git %s %s", entry.key, entry.value)
 		}
+	}
+	return nil
+}
+
+// maintenanceConfig turns off both ways git starts maintenance on its own.
+var maintenanceConfig = []struct{ key, value string }{
+	// gc.auto=0 disables the loose-object and pack-count triggers of `git gc --auto`.
+	{"gc.auto", "0"},
+	// maintenance.auto=false stops commands such as commit, fetch and merge from
+	// spawning `git maintenance run --auto` at all.
+	{"maintenance.auto", "false"},
+}
+
+// ConfigureMaintenance disables git's auto-maintenance, writing the settings
+// into the repository config.
+//
+// It exists because auto-maintenance decides for itself when to run, and on a
+// large repository in a CPU-limited container it can run back to back. Measured
+// on 2026-12-08: one vault ran `git gc` -> `git prune` with no gap for more than
+// a day, each run about 30 minutes, and the container was throttled in 197 of
+// 296 CFS periods — which starved every read and write the agent platform
+// sends through this service.
+//
+// The repository config is the right home for the same reason as
+// ConfigurePackMemory: auto-maintenance is triggered from inside arbitrary git
+// commands, so only a setting every invocation reads can stop it.
+//
+// With these set, nothing collects garbage unless GarbageCollect is called.
+//
+// This runs once at startup, before concurrent operations.
+func (g *git) ConfigureMaintenance(ctx context.Context) error {
+	for _, entry := range maintenanceConfig {
+		if err := g.runCmd(ctx, g.repoPath, "config", entry.key, entry.value); err != nil {
+			return errors.Wrapf(ctx, err, "set git %s %s", entry.key, entry.value)
+		}
+	}
+	return nil
+}
+
+// GarbageCollect runs one `git gc` and records its duration.
+//
+// It deliberately does not hold g.mu: a gc on a large repository takes many
+// minutes, and holding the mutex would block every file operation for that
+// long. git serialises concurrent gc runs itself through gc.pid, and its prune
+// grace period keeps objects written by a concurrent command.
+func (g *git) GarbageCollect(ctx context.Context) error {
+	start := g.currentDateTimeGetter.Now()
+	err := g.runCmd(ctx, g.repoPath, "gc")
+	g.metrics.ObserveGitOperation("gc", time.Since(time.Time(start)).Seconds())
+	if err != nil {
+		g.metrics.IncGitOperationError("gc")
+		return errors.Wrap(ctx, err, "git gc")
 	}
 	return nil
 }

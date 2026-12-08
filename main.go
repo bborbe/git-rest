@@ -27,6 +27,7 @@ import (
 
 	"github.com/bborbe/git-rest/pkg/factory"
 	"github.com/bborbe/git-rest/pkg/flusher"
+	"github.com/bborbe/git-rest/pkg/gc"
 	"github.com/bborbe/git-rest/pkg/git"
 	"github.com/bborbe/git-rest/pkg/memprof"
 	"github.com/bborbe/git-rest/pkg/metrics"
@@ -45,6 +46,7 @@ type application struct {
 	Repo                  string            `required:"true"  arg:"repo"                     env:"REPO"                     usage:"path to git repository on disk"`
 	PullInterval          libtime.Duration  `required:"false" arg:"pull-interval"            env:"PULL_INTERVAL"            usage:"git pull interval"                                                                                                                                                                                                      default:"30s"`
 	PullTimeout           libtime.Duration  `required:"false" arg:"pull-timeout"             env:"PULL_TIMEOUT"             usage:"per-pull timeout; subprocess is aborted if it exceeds this duration (0 = no timeout)"                                                                                                                                   default:"60s"`
+	GCInterval            libtime.Duration  `required:"false" arg:"gc-interval"              env:"GC_INTERVAL"              usage:"how often git-rest runs git gc; git's own auto-maintenance is disabled, so this is the only gc. 0 disables it."                                                                                                         default:"24h"`
 	BuildGitVersion       string            `required:"false" arg:"build-git-version"        env:"BUILD_GIT_VERSION"        usage:"Build Git version"                                                                                                                                                                                                      default:"dev"`
 	BuildGitCommit        string            `required:"false" arg:"build-git-commit"         env:"BUILD_GIT_COMMIT"         usage:"Build Git commit hash"                                                                                                                                                                                                  default:"none"`
 	BuildDate             *libtime.DateTime `required:"false" arg:"build-date"               env:"BUILD_DATE"               usage:"Build timestamp (RFC3339)"`
@@ -81,6 +83,13 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		return errors.Wrap(ctx, err, "create git client failed")
 	}
 
+	// Unconditional, unlike the pack limits in configureUserIfSet: a repository
+	// with no configured git user still runs git commands that would otherwise
+	// start auto-maintenance.
+	if err := gitClient.ConfigureMaintenance(ctx); err != nil {
+		return errors.Wrap(ctx, err, "disable git auto-maintenance")
+	}
+
 	if err := gitClient.RecoverPendingWrites(ctx); err != nil {
 		slog.WarnContext(ctx, "boot recovery of pending writes failed", "error", err)
 	}
@@ -93,6 +102,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.createShutdownFlusher(gitClient),
 		a.createHTTPServer(gitClient, metrics.NewMetrics(), a.Repo),
 		a.createMemoryReporter(),
+		a.createGarbageCollector(gitClient),
 	)
 }
 
@@ -665,6 +675,14 @@ func (a *application) createMemoryReporter() run.Func {
 func (a *application) createGitRefresher(gitClient git.Git) run.Func {
 	return func(ctx context.Context) error {
 		return puller.New(gitClient, a.PullInterval, time.Duration(a.PullTimeout)).Run(ctx)
+	}
+}
+
+// createGarbageCollector runs git gc on git-rest's own schedule. git's
+// auto-maintenance is disabled at startup, so this is the only gc that runs.
+func (a *application) createGarbageCollector(gitClient git.Git) run.Func {
+	return func(ctx context.Context) error {
+		return gc.New(gitClient, a.GCInterval).Run(ctx)
 	}
 }
 

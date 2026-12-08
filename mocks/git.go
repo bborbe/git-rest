@@ -32,6 +32,17 @@ type FakeGit struct {
 	configureClaimMirrorReturnsOnCall map[int]struct {
 		result1 error
 	}
+	ConfigureMaintenanceStub        func(context.Context) error
+	configureMaintenanceMutex       sync.RWMutex
+	configureMaintenanceArgsForCall []struct {
+		arg1 context.Context
+	}
+	configureMaintenanceReturns struct {
+		result1 error
+	}
+	configureMaintenanceReturnsOnCall map[int]struct {
+		result1 error
+	}
 	ConfigurePackMemoryStub        func(context.Context) error
 	configurePackMemoryMutex       sync.RWMutex
 	configurePackMemoryArgsForCall []struct {
@@ -101,6 +112,17 @@ type FakeGit struct {
 		result1 error
 	}
 	flushPendingIfDueReturnsOnCall map[int]struct {
+		result1 error
+	}
+	GarbageCollectStub        func(context.Context) error
+	garbageCollectMutex       sync.RWMutex
+	garbageCollectArgsForCall []struct {
+		arg1 context.Context
+	}
+	garbageCollectReturns struct {
+		result1 error
+	}
+	garbageCollectReturnsOnCall map[int]struct {
 		result1 error
 	}
 	InitStub        func(context.Context) error
@@ -355,6 +377,67 @@ func (fake *FakeGit) ConfigureClaimMirrorReturnsOnCall(i int, result1 error) {
 		})
 	}
 	fake.configureClaimMirrorReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeGit) ConfigureMaintenance(arg1 context.Context) error {
+	fake.configureMaintenanceMutex.Lock()
+	ret, specificReturn := fake.configureMaintenanceReturnsOnCall[len(fake.configureMaintenanceArgsForCall)]
+	fake.configureMaintenanceArgsForCall = append(fake.configureMaintenanceArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.ConfigureMaintenanceStub
+	fakeReturns := fake.configureMaintenanceReturns
+	fake.recordInvocation("ConfigureMaintenance", []interface{}{arg1})
+	fake.configureMaintenanceMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeGit) ConfigureMaintenanceCallCount() int {
+	fake.configureMaintenanceMutex.RLock()
+	defer fake.configureMaintenanceMutex.RUnlock()
+	return len(fake.configureMaintenanceArgsForCall)
+}
+
+func (fake *FakeGit) ConfigureMaintenanceCalls(stub func(context.Context) error) {
+	fake.configureMaintenanceMutex.Lock()
+	defer fake.configureMaintenanceMutex.Unlock()
+	fake.ConfigureMaintenanceStub = stub
+}
+
+func (fake *FakeGit) ConfigureMaintenanceArgsForCall(i int) context.Context {
+	fake.configureMaintenanceMutex.RLock()
+	defer fake.configureMaintenanceMutex.RUnlock()
+	argsForCall := fake.configureMaintenanceArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeGit) ConfigureMaintenanceReturns(result1 error) {
+	fake.configureMaintenanceMutex.Lock()
+	defer fake.configureMaintenanceMutex.Unlock()
+	fake.ConfigureMaintenanceStub = nil
+	fake.configureMaintenanceReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeGit) ConfigureMaintenanceReturnsOnCall(i int, result1 error) {
+	fake.configureMaintenanceMutex.Lock()
+	defer fake.configureMaintenanceMutex.Unlock()
+	fake.ConfigureMaintenanceStub = nil
+	if fake.configureMaintenanceReturnsOnCall == nil {
+		fake.configureMaintenanceReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.configureMaintenanceReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
@@ -726,6 +809,67 @@ func (fake *FakeGit) FlushPendingIfDueReturnsOnCall(i int, result1 error) {
 		})
 	}
 	fake.flushPendingIfDueReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeGit) GarbageCollect(arg1 context.Context) error {
+	fake.garbageCollectMutex.Lock()
+	ret, specificReturn := fake.garbageCollectReturnsOnCall[len(fake.garbageCollectArgsForCall)]
+	fake.garbageCollectArgsForCall = append(fake.garbageCollectArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.GarbageCollectStub
+	fakeReturns := fake.garbageCollectReturns
+	fake.recordInvocation("GarbageCollect", []interface{}{arg1})
+	fake.garbageCollectMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeGit) GarbageCollectCallCount() int {
+	fake.garbageCollectMutex.RLock()
+	defer fake.garbageCollectMutex.RUnlock()
+	return len(fake.garbageCollectArgsForCall)
+}
+
+func (fake *FakeGit) GarbageCollectCalls(stub func(context.Context) error) {
+	fake.garbageCollectMutex.Lock()
+	defer fake.garbageCollectMutex.Unlock()
+	fake.GarbageCollectStub = stub
+}
+
+func (fake *FakeGit) GarbageCollectArgsForCall(i int) context.Context {
+	fake.garbageCollectMutex.RLock()
+	defer fake.garbageCollectMutex.RUnlock()
+	argsForCall := fake.garbageCollectArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeGit) GarbageCollectReturns(result1 error) {
+	fake.garbageCollectMutex.Lock()
+	defer fake.garbageCollectMutex.Unlock()
+	fake.GarbageCollectStub = nil
+	fake.garbageCollectReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeGit) GarbageCollectReturnsOnCall(i int, result1 error) {
+	fake.garbageCollectMutex.Lock()
+	defer fake.garbageCollectMutex.Unlock()
+	fake.GarbageCollectStub = nil
+	if fake.garbageCollectReturnsOnCall == nil {
+		fake.garbageCollectReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.garbageCollectReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }

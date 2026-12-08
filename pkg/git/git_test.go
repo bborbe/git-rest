@@ -2230,6 +2230,105 @@ var _ = Describe("Git ConfigurePackMemory", func() {
 	})
 })
 
+var _ = Describe("Git maintenance control", func() {
+	var ctx context.Context
+	var repoDir string
+	var g git.Git
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		repoDir, err = os.MkdirTemp("", "git-maintenance-*")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(repoDir) })
+
+		runGit(repoDir, "init")
+		g = git.New(
+			repoDir,
+			&noopMetrics{},
+			libtime.NewCurrentDateTime(),
+			"",
+			git.NewMarkerResolver(repoDir),
+		)
+	})
+
+	gitOutput := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(out))
+		return strings.TrimSpace(string(out))
+	}
+
+	looseObjects := func() string {
+		for _, line := range strings.Split(gitOutput("count-objects", "-v"), "\n") {
+			if strings.HasPrefix(line, "count: ") {
+				return strings.TrimPrefix(line, "count: ")
+			}
+		}
+		return ""
+	}
+
+	commitFile := func(name string) {
+		Expect(os.WriteFile(filepath.Join(repoDir, name), []byte(name), 0o600)).To(Succeed())
+		gitOutput("add", name)
+		gitOutput("-c", "user.name=test", "-c", "user.email=test@example.com",
+			"commit", "-m", "add "+name)
+	}
+
+	Describe("ConfigureMaintenance", func() {
+		It("turns off both ways git starts maintenance on its own", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(gitOutput("config", "--local", "gc.auto")).To(Equal("0"))
+			Expect(gitOutput("config", "--local", "maintenance.auto")).To(Equal("false"))
+		})
+
+		It("is idempotent across restarts", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(gitOutput("config", "--local", "--get-all", "gc.auto")).To(Equal("0"))
+		})
+
+		It("stops a commit from collecting garbage even past git's own threshold", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+			// With auto-maintenance on, gc.auto=1 would make the next commit pack
+			// every loose object. Written after ConfigureMaintenance it is the
+			// stand-in for "the threshold is exceeded" without creating thousands
+			// of objects; maintenance.auto=false must still hold the commit back.
+			gitOutput("config", "gc.auto", "1")
+			// Run any maintenance in the foreground, so a gc that did start would
+			// have finished before the count below is read.
+			gitOutput("config", "gc.autoDetach", "false")
+			gitOutput("config", "maintenance.autoDetach", "false")
+			commitFile("a.txt")
+			commitFile("b.txt")
+
+			Expect(looseObjects()).NotTo(Equal("0"))
+		})
+	})
+
+	Describe("GarbageCollect", func() {
+		It("packs the loose objects when called, with auto-maintenance off", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+			commitFile("a.txt")
+			commitFile("b.txt")
+			Expect(looseObjects()).NotTo(Equal("0"))
+
+			Expect(g.GarbageCollect(ctx)).To(Succeed())
+
+			Expect(looseObjects()).To(Equal("0"))
+		})
+
+		It("returns an error when the directory is not a repository", func() {
+			Expect(os.RemoveAll(filepath.Join(repoDir, ".git"))).To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).NotTo(Succeed())
+		})
+	})
+})
+
 var _ = Describe("Pull of an already-quarantined conflicted path (spec 023)", func() {
 	var ctx context.Context
 
