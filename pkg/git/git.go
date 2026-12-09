@@ -160,6 +160,18 @@ type Git interface {
 	Clone(ctx context.Context, remoteURL RemoteURL) error
 	ConfigureUser(ctx context.Context, name string, email string) error
 	ConfigurePackMemory(ctx context.Context) error
+	// ConfigureMaintenance turns off git's own auto-maintenance in the repository
+	// config, so no git command starts a gc on its own. GarbageCollect is then the
+	// only thing that runs one.
+	ConfigureMaintenance(ctx context.Context) error
+	// GarbageCollect runs one `git gc`. It does not take the operation mutex, so
+	// file reads and writes continue while it runs.
+	GarbageCollect(ctx context.Context) error
+	// LastGarbageCollect returns when GarbageCollect was last started, read from a
+	// marker file inside .git so the schedule survives a restart. A repository
+	// with no marker gets one stamped now: its first gc is then one full interval
+	// away rather than at startup.
+	LastGarbageCollect(ctx context.Context) (time.Time, error)
 	// ConfigureClaimMirror configures the clone's origin fetch to carry the claim
 	// namespace into refs/claim-mirror/* and enables remote.origin.prune. It is
 	// idempotent and must never abort startup on failure.
@@ -2900,6 +2912,112 @@ func (g *git) ConfigurePackMemory(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// maintenanceConfig turns off both ways git starts maintenance on its own.
+var maintenanceConfig = []struct{ key, value string }{
+	// gc.auto=0 disables the loose-object and pack-count triggers of `git gc --auto`.
+	{"gc.auto", "0"},
+	// maintenance.auto=false stops commands such as commit, fetch and merge from
+	// spawning `git maintenance run --auto` at all.
+	{"maintenance.auto", "false"},
+}
+
+// ConfigureMaintenance disables git's auto-maintenance, writing the settings
+// into the repository config.
+//
+// It exists because auto-maintenance decides for itself when to run, and on a
+// large repository in a CPU-limited container it can run back to back. Measured
+// on 2026-12-08: one vault ran `git gc` -> `git prune` with no gap for more than
+// a day, each run about 30 minutes, and the container was throttled in 197 of
+// 296 CFS periods — which starved every read and write the agent platform
+// sends through this service.
+//
+// The repository config is the right home for the same reason as
+// ConfigurePackMemory: auto-maintenance is triggered from inside arbitrary git
+// commands, so only a setting every invocation reads can stop it.
+//
+// With these set, nothing collects garbage unless GarbageCollect is called.
+//
+// This runs once at startup, before concurrent operations.
+func (g *git) ConfigureMaintenance(ctx context.Context) error {
+	for _, entry := range maintenanceConfig {
+		if err := g.runCmd(ctx, g.repoPath, "config", entry.key, entry.value); err != nil {
+			return errors.Wrapf(ctx, err, "set git %s %s", entry.key, entry.value)
+		}
+	}
+	return nil
+}
+
+// GarbageCollect runs one `git gc` and records its duration.
+//
+// It deliberately does not hold g.mu: a gc on a large repository takes many
+// minutes, and holding the mutex would block every file operation for that
+// long. git serialises concurrent gc runs itself through gc.pid, and its prune
+// grace period keeps objects written by a concurrent command.
+//
+// The marker is stamped before the gc starts, so the schedule is anchored on
+// the last attempt and not the last success. A gc that takes the process down
+// with it — an OOMKill, or a restart that cuts it short — would otherwise be
+// overdue at every start and run again immediately, which is the back-to-back
+// gc this schedule exists to prevent.
+func (g *git) GarbageCollect(ctx context.Context) error {
+	if err := g.stampGarbageCollect(ctx); err != nil {
+		return errors.Wrap(ctx, err, "record gc start time")
+	}
+	start := g.currentDateTimeGetter.Now()
+	err := g.runCmd(ctx, g.repoPath, "gc")
+	g.metrics.ObserveGitOperation("gc", time.Since(time.Time(start)).Seconds())
+	if err != nil {
+		g.metrics.IncGitOperationError("gc")
+		return errors.Wrap(ctx, err, "git gc")
+	}
+	return nil
+}
+
+// gcMarkerName is the file inside .git whose modification time records when
+// GarbageCollect was last started. It lives in .git so it is never committed
+// and shares the repository's volume, which is what makes it survive a restart.
+const gcMarkerName = "git-rest-gc-last-run"
+
+func (g *git) gcMarkerPath() string {
+	return filepath.Join(g.repoPath, ".git", gcMarkerName)
+}
+
+// stampGarbageCollect sets the marker's modification time to now, creating it
+// when absent.
+func (g *git) stampGarbageCollect(ctx context.Context) error {
+	path := g.gcMarkerPath()
+	// #nosec G304 -- path is the repository's own .git directory plus a constant name
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "open gc marker %s", path)
+	}
+	if err := file.Close(); err != nil {
+		return errors.Wrapf(ctx, err, "close gc marker %s", path)
+	}
+	now := time.Time(g.currentDateTimeGetter.Now())
+	if err := os.Chtimes(path, now, now); err != nil {
+		return errors.Wrapf(ctx, err, "set gc marker time %s", path)
+	}
+	return nil
+}
+
+// LastGarbageCollect returns the marker's modification time. When the marker
+// does not exist it is created with the current time and that time is returned.
+func (g *git) LastGarbageCollect(ctx context.Context) (time.Time, error) {
+	path := g.gcMarkerPath()
+	info, err := os.Stat(path)
+	if err == nil {
+		return info.ModTime(), nil
+	}
+	if !os.IsNotExist(err) {
+		return time.Time{}, errors.Wrapf(ctx, err, "stat gc marker %s", path)
+	}
+	if err := g.stampGarbageCollect(ctx); err != nil {
+		return time.Time{}, errors.Wrap(ctx, err, "stamp gc marker")
+	}
+	return time.Time(g.currentDateTimeGetter.Now()), nil
 }
 
 // hasRemote reports whether the repository has at least one configured remote.

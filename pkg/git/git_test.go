@@ -2230,6 +2230,170 @@ var _ = Describe("Git ConfigurePackMemory", func() {
 	})
 })
 
+var _ = Describe("Git maintenance control", func() {
+	var ctx context.Context
+	var repoDir string
+	var g git.Git
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		repoDir, err = os.MkdirTemp("", "git-maintenance-*")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(repoDir) })
+
+		runGit(repoDir, "init")
+		g = git.New(
+			repoDir,
+			&noopMetrics{},
+			libtime.NewCurrentDateTime(),
+			"",
+			git.NewMarkerResolver(repoDir),
+		)
+	})
+
+	gitOutput := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(out))
+		return strings.TrimSpace(string(out))
+	}
+
+	looseObjects := func() string {
+		for _, line := range strings.Split(gitOutput("count-objects", "-v"), "\n") {
+			if strings.HasPrefix(line, "count: ") {
+				return strings.TrimPrefix(line, "count: ")
+			}
+		}
+		return ""
+	}
+
+	commitFile := func(name string) {
+		Expect(os.WriteFile(filepath.Join(repoDir, name), []byte(name), 0o600)).To(Succeed())
+		gitOutput("add", name)
+		gitOutput("-c", "user.name=test", "-c", "user.email=test@example.com",
+			"commit", "-m", "add "+name)
+	}
+
+	Describe("ConfigureMaintenance", func() {
+		It("turns off both ways git starts maintenance on its own", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(gitOutput("config", "--local", "gc.auto")).To(Equal("0"))
+			Expect(gitOutput("config", "--local", "maintenance.auto")).To(Equal("false"))
+		})
+
+		It("is idempotent across restarts", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(gitOutput("config", "--local", "--get-all", "gc.auto")).To(Equal("0"))
+		})
+
+		// commitTrace commits one file with GIT_TRACE on and returns git's trace,
+		// which names every subprocess the commit spawned.
+		commitTrace := func(name string) string {
+			Expect(os.WriteFile(filepath.Join(repoDir, name), []byte(name), 0o600)).To(Succeed())
+			gitOutput("add", name)
+			cmd := exec.Command("git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+				"commit", "-m", "add "+name)
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(), "GIT_TRACE=1")
+			out, err := cmd.CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), string(out))
+			return string(out)
+		}
+
+		It("stops a commit from starting git's auto-maintenance", func() {
+			// Positive control first: an unconfigured repository does spawn it, so
+			// the absence asserted below is the configuration's doing and not a
+			// trace that never shows the line.
+			Expect(commitTrace("before.txt")).To(ContainSubstring("maintenance run --auto"))
+
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(commitTrace("after.txt")).NotTo(ContainSubstring("maintenance run --auto"))
+		})
+	})
+
+	Describe("GarbageCollect", func() {
+		It("packs the loose objects when called, with auto-maintenance off", func() {
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+			commitFile("a.txt")
+			commitFile("b.txt")
+			Expect(looseObjects()).NotTo(Equal("0"))
+
+			Expect(g.GarbageCollect(ctx)).To(Succeed())
+
+			Expect(looseObjects()).To(Equal("0"))
+		})
+
+		It("returns an error when the directory is not a repository", func() {
+			Expect(os.RemoveAll(filepath.Join(repoDir, ".git"))).To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).NotTo(Succeed())
+		})
+	})
+
+	Describe("LastGarbageCollect", func() {
+		markerPath := func() string {
+			return filepath.Join(repoDir, ".git", "git-rest-gc-last-run")
+		}
+
+		It("stamps a repository that never ran a gc with the current time", func() {
+			before := time.Now().Add(-time.Second)
+
+			last, err := g.LastGarbageCollect(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(last).To(BeTemporally(">=", before))
+			Expect(markerPath()).To(BeAnExistingFile())
+		})
+
+		It("returns the recorded time across restarts without moving it", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+
+			first, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			second, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(first).To(BeTemporally("==", recorded))
+			Expect(second).To(BeTemporally("==", recorded))
+		})
+
+		It("moves forward when a gc runs", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).To(Succeed())
+
+			last, err := g.LastGarbageCollect(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(last).To(BeTemporally(">", recorded.Add(35*time.Hour)))
+		})
+
+		It("moves forward even when the gc fails, so a failing gc is not retried at once", func() {
+			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
+			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
+			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
+			// A corrupt HEAD makes git gc fail while .git and the marker remain.
+			Expect(os.WriteFile(filepath.Join(repoDir, ".git", "HEAD"), []byte("garbage"), 0o600)).
+				To(Succeed())
+
+			Expect(g.GarbageCollect(ctx)).NotTo(Succeed())
+
+			info, err := os.Stat(markerPath())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.ModTime()).To(BeTemporally(">", recorded.Add(35*time.Hour)))
+		})
+	})
+})
+
 var _ = Describe("Pull of an already-quarantined conflicted path (spec 023)", func() {
 	var ctx context.Context
 

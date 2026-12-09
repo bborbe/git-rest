@@ -166,6 +166,10 @@ startupProbe:
 
 ⚠️ **Raise `failureThreshold` for a repository whose first clone cannot finish in five minutes.** A vault repo runs to hundreds of megabytes, and a home uplink will not move that in time. Measured 2026-11-01 on `bborbe/obsidian-openclaw` (~480 MB): the clone was still running at 308 s, the probe gave up, the container was killed, and `git clone` left a partial `.git` that the next start's `cloneIfNeeded` accepted — so the pod reported `1/1 Ready` while serving an **empty working tree**, permanently. A generous budget costs nothing on the failure path: a clone that genuinely fails exits the container immediately, so the threshold only bounds how long a *successful but slow* clone may take.
 
+### Garbage collection
+
+git-rest disables git's auto-maintenance at startup (`gc.auto=0`, `maintenance.auto=false` in the repository config) and runs one `git gc` every `--gc-interval` (default `24h`; `0` disables it). git's own triggers are evaluated inside every commit, fetch and merge, and on a large repository in a CPU-limited container they can start one gc after another; a fixed schedule cannot. The schedule is anchored on the last gc attempt, recorded as the modification time of `.git/git-rest-gc-last-run` and stamped before the gc starts, and not on process start. A pod restarted more often than the interval therefore still collects: after a restart it waits only the remainder of the interval, and runs at once when the last attempt is older than that. A gc that fails or takes the pod down with it is retried one interval later, never at the next start. A repository with no record is stamped at first start, which puts its first gc one full interval away. Each run logs `git-rest: scheduled gc started` and `git-rest: scheduled gc finished` (or `scheduled gc failed`), does not block file reads or writes, and is timed in `git_rest_git_operation_duration_seconds{operation="gc"}`.
+
 ### Resources
 
 Baseline for a small-to-medium vault:

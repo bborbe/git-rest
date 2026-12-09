@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: disable git's auto-maintenance (`gc.auto=0`, `maintenance.auto=false`) at startup and run `git gc` on git-rest's own schedule (`--gc-interval` / `GC_INTERVAL`, default `24h`), so a large repository can no longer run gc back to back and starve the container of CPU
+
 ## v0.47.1
 
 - chore: update github.com/bborbe/errors to v1.7.1, github.com/bborbe/http to v1.28.3, github.com/bborbe/log to v1.7.10, github.com/bborbe/run to v1.13.0, github.com/bborbe/sentry to v1.11.1, github.com/bborbe/service to v1.12.2, github.com/bborbe/time to v1.27.30, github.com/onsi/ginkgo/v2 to v2.35.0

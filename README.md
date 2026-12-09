@@ -60,6 +60,7 @@ All flags can be set as environment variables.
 | `--listen` | `LISTEN` | yes | `:9090` | HTTP listen address |
 | `--repo` | `REPO` | yes | — | Path to git repository on disk |
 | `--pull-interval` | `PULL_INTERVAL` | no | `30s` | Periodic `git pull` interval |
+| `--gc-interval` | `GC_INTERVAL` | no | `24h` | How often git-rest runs `git gc`. git's own auto-maintenance is disabled at startup, so this is the only gc; `0` disables it |
 | `--write-coalesce` | `WRITE_COALESCE` | no | `true` | Coalesce file writes into one commit and one push per window |
 | `--write-coalesce-delay` | `WRITE_COALESCE_DELAY` | no | `30s` | Flush after the pending set has been quiet this long |
 | `--write-coalesce-max-delay` | `WRITE_COALESCE_MAX_DELAY` | no | `120s` | Flush when the oldest pending write is this old |
