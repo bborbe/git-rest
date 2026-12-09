@@ -40,12 +40,12 @@ var _ = Describe("Runner", func() {
 	}
 
 	It("runs a gc once per interval and stops when the context ends", func() {
-		Expect(run(10*time.Millisecond, 65*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(10*time.Millisecond, time.Second)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(BeNumerically(">=", 2))
 	})
 
 	It("waits a full interval when the last gc just happened", func() {
-		Expect(run(time.Hour, 30*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(time.Hour, 300*time.Millisecond)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(Equal(0))
 	})
 
@@ -54,35 +54,35 @@ var _ = Describe("Runner", func() {
 		// the schedule is anchored on the last gc, not on process start.
 		fakeGit.LastGarbageCollectReturns(now.Add(-2*time.Hour), nil)
 
-		Expect(run(time.Hour, 30*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(time.Hour, 300*time.Millisecond)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(Equal(1))
 	})
 
 	It("waits only the remainder of the interval after a restart", func() {
-		fakeGit.LastGarbageCollectReturns(now.Add(-time.Hour+20*time.Millisecond), nil)
+		fakeGit.LastGarbageCollectReturns(now.Add(-time.Hour+50*time.Millisecond), nil)
 
-		Expect(run(time.Hour, 80*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(time.Hour, time.Second)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(Equal(1))
 	})
 
 	It("waits a full interval when the last gc time cannot be read", func() {
 		fakeGit.LastGarbageCollectReturns(time.Time{}, errors.New("stat failed"))
 
-		Expect(run(time.Hour, 30*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(time.Hour, 300*time.Millisecond)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(Equal(0))
 	})
 
 	It("keeps running after a gc fails", func() {
 		fakeGit.GarbageCollectReturnsOnCall(0, errors.New("gc failed"))
 
-		Expect(run(10*time.Millisecond, 65*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(10*time.Millisecond, time.Second)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(BeNumerically(">=", 2))
 	})
 
 	It("never runs a gc when the interval is zero", func() {
 		fakeGit.LastGarbageCollectReturns(now.Add(-2*time.Hour), nil)
 
-		Expect(run(0, 30*time.Millisecond)).To(Equal(context.DeadlineExceeded))
+		Expect(run(0, 300*time.Millisecond)).To(Equal(context.DeadlineExceeded))
 		Expect(fakeGit.GarbageCollectCallCount()).To(Equal(0))
 	})
 

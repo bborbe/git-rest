@@ -47,7 +47,7 @@ type runner struct {
 
 // Run starts the periodic gc loop. It returns when ctx is cancelled.
 //
-// The schedule is anchored on the last successful gc, which the repository
+// The schedule is anchored on the last gc attempt, which the repository
 // records, and not on process start: a process restarted more often than the
 // interval would otherwise never reach its first tick and never collect.
 func (r *runner) Run(ctx context.Context) error {
@@ -75,7 +75,7 @@ func (r *runner) Run(ctx context.Context) error {
 }
 
 // firstDelay returns how long to wait before the first gc: the part of the
-// interval not yet elapsed since the last successful one, and zero when it is
+// interval not yet elapsed since the last attempt, and zero when it is
 // overdue. A last-run time that cannot be read costs one full interval, never
 // an immediate gc.
 func (r *runner) firstDelay(ctx context.Context) time.Duration {

@@ -2291,21 +2291,29 @@ var _ = Describe("Git maintenance control", func() {
 			Expect(gitOutput("config", "--local", "--get-all", "gc.auto")).To(Equal("0"))
 		})
 
-		It("stops a commit from collecting garbage even past git's own threshold", func() {
-			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
-			// With auto-maintenance on, gc.auto=1 would make the next commit pack
-			// every loose object. Written after ConfigureMaintenance it is the
-			// stand-in for "the threshold is exceeded" without creating thousands
-			// of objects; maintenance.auto=false must still hold the commit back.
-			gitOutput("config", "gc.auto", "1")
-			// Run any maintenance in the foreground, so a gc that did start would
-			// have finished before the count below is read.
-			gitOutput("config", "gc.autoDetach", "false")
-			gitOutput("config", "maintenance.autoDetach", "false")
-			commitFile("a.txt")
-			commitFile("b.txt")
+		// commitTrace commits one file with GIT_TRACE on and returns git's trace,
+		// which names every subprocess the commit spawned.
+		commitTrace := func(name string) string {
+			Expect(os.WriteFile(filepath.Join(repoDir, name), []byte(name), 0o600)).To(Succeed())
+			gitOutput("add", name)
+			cmd := exec.Command("git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+				"commit", "-m", "add "+name)
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(), "GIT_TRACE=1")
+			out, err := cmd.CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), string(out))
+			return string(out)
+		}
 
-			Expect(looseObjects()).NotTo(Equal("0"))
+		It("stops a commit from starting git's auto-maintenance", func() {
+			// Positive control first: an unconfigured repository does spawn it, so
+			// the absence asserted below is the configuration's doing and not a
+			// trace that never shows the line.
+			Expect(commitTrace("before.txt")).To(ContainSubstring("maintenance run --auto"))
+
+			Expect(g.ConfigureMaintenance(ctx)).To(Succeed())
+
+			Expect(commitTrace("after.txt")).NotTo(ContainSubstring("maintenance run --auto"))
 		})
 	})
 
@@ -2357,7 +2365,7 @@ var _ = Describe("Git maintenance control", func() {
 			Expect(second).To(BeTemporally("==", recorded))
 		})
 
-		It("moves forward when a gc succeeds", func() {
+		It("moves forward when a gc runs", func() {
 			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
 			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
 			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
@@ -2369,7 +2377,7 @@ var _ = Describe("Git maintenance control", func() {
 			Expect(last).To(BeTemporally(">", recorded.Add(35*time.Hour)))
 		})
 
-		It("stays put when a gc fails", func() {
+		It("moves forward even when the gc fails, so a failing gc is not retried at once", func() {
 			recorded := time.Now().Add(-36 * time.Hour).Truncate(time.Second)
 			Expect(os.WriteFile(markerPath(), nil, 0o600)).To(Succeed())
 			Expect(os.Chtimes(markerPath(), recorded, recorded)).To(Succeed())
@@ -2381,7 +2389,7 @@ var _ = Describe("Git maintenance control", func() {
 
 			info, err := os.Stat(markerPath())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(info.ModTime()).To(BeTemporally("==", recorded))
+			Expect(info.ModTime()).To(BeTemporally(">", recorded.Add(35*time.Hour)))
 		})
 	})
 })

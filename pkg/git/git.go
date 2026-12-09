@@ -167,7 +167,7 @@ type Git interface {
 	// GarbageCollect runs one `git gc`. It does not take the operation mutex, so
 	// file reads and writes continue while it runs.
 	GarbageCollect(ctx context.Context) error
-	// LastGarbageCollect returns when GarbageCollect last succeeded, read from a
+	// LastGarbageCollect returns when GarbageCollect was last started, read from a
 	// marker file inside .git so the schedule survives a restart. A repository
 	// with no marker gets one stamped now: its first gc is then one full interval
 	// away rather than at startup.
@@ -2955,7 +2955,16 @@ func (g *git) ConfigureMaintenance(ctx context.Context) error {
 // minutes, and holding the mutex would block every file operation for that
 // long. git serialises concurrent gc runs itself through gc.pid, and its prune
 // grace period keeps objects written by a concurrent command.
+//
+// The marker is stamped before the gc starts, so the schedule is anchored on
+// the last attempt and not the last success. A gc that takes the process down
+// with it — an OOMKill, or a restart that cuts it short — would otherwise be
+// overdue at every start and run again immediately, which is the back-to-back
+// gc this schedule exists to prevent.
 func (g *git) GarbageCollect(ctx context.Context) error {
+	if err := g.stampGarbageCollect(ctx); err != nil {
+		return errors.Wrap(ctx, err, "record gc start time")
+	}
 	start := g.currentDateTimeGetter.Now()
 	err := g.runCmd(ctx, g.repoPath, "gc")
 	g.metrics.ObserveGitOperation("gc", time.Since(time.Time(start)).Seconds())
@@ -2963,14 +2972,11 @@ func (g *git) GarbageCollect(ctx context.Context) error {
 		g.metrics.IncGitOperationError("gc")
 		return errors.Wrap(ctx, err, "git gc")
 	}
-	if err := g.stampGarbageCollect(ctx); err != nil {
-		return errors.Wrap(ctx, err, "record gc time")
-	}
 	return nil
 }
 
-// gcMarkerName is the file inside .git whose modification time records the
-// last successful GarbageCollect. It lives in .git so it is never committed
+// gcMarkerName is the file inside .git whose modification time records when
+// GarbageCollect was last started. It lives in .git so it is never committed
 // and shares the repository's volume, which is what makes it survive a restart.
 const gcMarkerName = "git-rest-gc-last-run"
 
@@ -3009,7 +3015,7 @@ func (g *git) LastGarbageCollect(ctx context.Context) (time.Time, error) {
 		return time.Time{}, errors.Wrapf(ctx, err, "stat gc marker %s", path)
 	}
 	if err := g.stampGarbageCollect(ctx); err != nil {
-		return time.Time{}, err
+		return time.Time{}, errors.Wrap(ctx, err, "stamp gc marker")
 	}
 	return time.Time(g.currentDateTimeGetter.Now()), nil
 }

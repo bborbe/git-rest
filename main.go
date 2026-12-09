@@ -83,9 +83,12 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		return errors.Wrap(ctx, err, "create git client failed")
 	}
 
-	// Unconditional, unlike the pack limits in configureUserIfSet: a repository
-	// with no configured git user still runs git commands that would otherwise
-	// start auto-maintenance.
+	// Both are unconditional. configureUserIfSet writes the pack limits only when
+	// a git user is configured, but the scheduled gc runs in every deployment and
+	// its repack must be memory-bounded in every one of them.
+	if err := gitClient.ConfigurePackMemory(ctx); err != nil {
+		return errors.Wrap(ctx, err, "configure git pack memory limits")
+	}
 	if err := gitClient.ConfigureMaintenance(ctx); err != nil {
 		return errors.Wrap(ctx, err, "disable git auto-maintenance")
 	}
