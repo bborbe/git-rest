@@ -1,6 +1,6 @@
 module github.com/bborbe/git-rest
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bborbe/errors v1.7.1
