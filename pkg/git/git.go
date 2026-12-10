@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -320,6 +321,7 @@ func (g *git) runCmd(ctx context.Context, dir string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	if g.sshKeyPath != "" {
 		cmd.Env = append(
 			os.Environ(),
@@ -344,6 +346,7 @@ func (g *git) runCmdOutput(ctx context.Context, dir string, args ...string) ([]b
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	if g.sshKeyPath != "" {
 		cmd.Env = append(
 			os.Environ(),
@@ -374,6 +377,7 @@ func (g *git) runCmdInput(
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	if g.sshKeyPath != "" {
 		cmd.Env = append(
 			os.Environ(),
@@ -401,6 +405,7 @@ func (g *git) runCmdRaw(ctx context.Context, dir string, args ...string) ([]byte
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	if g.sshKeyPath != "" {
 		cmd.Env = append(
 			os.Environ(),
@@ -423,6 +428,30 @@ func (g *git) runCmdRaw(ctx context.Context, dir string, args ...string) ([]byte
 // the call outlives its context deadline, so the flush's own cut-off would not
 // bound it — the starvation 021-flush-timeout-isolation exists to remove.
 const gitWaitDelay = 2 * time.Second
+
+// configureProcessGroup makes cmd run in its own process group and arranges
+// for that whole group to be killed when cmd's context is cancelled. git does
+// not exec its transport: with GIT_SSH_COMMAND it spawns ssh as a grandchild,
+// so killing only the direct git process would leave ssh — and the remote
+// upload-pack/pack-objects chain it pipes — alive past the pull deadline.
+//
+// A non-positive pid is never signalled, because kill(0, SIGKILL) would signal
+// the caller's own process group. ESRCH (the process already exited) maps to
+// os.ErrProcessDone so an already-finished command is not reported as a
+// cancellation failure.
+func configureProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+}
 
 // pushMaxAttempts bounds a push plus its in-attempt retries. The wait between
 // attempts runs under g.mu, so the bound exists to keep the total added sleep
@@ -596,6 +625,7 @@ func (g *git) runCmdEnv(
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	cmd.Env = g.childEnv(extraEnv...)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -618,6 +648,7 @@ func (g *git) runCmdOutputEnv(
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
 	cmd.Env = g.childEnv(extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: kill a cancelled git command's whole process group so the ssh transport it spawned no longer outlives the pull deadline
+
 ## v0.48.0
 
 - fix: disable git's auto-maintenance (`gc.auto=0`, `maintenance.auto=false`) at startup and run `git gc` on git-rest's own schedule (`--gc-interval` / `GC_INTERVAL`, default `24h`), so a large repository can no longer run gc back to back and starve the container of CPU
