@@ -182,6 +182,8 @@ resources:
 
 Raise memory if the repo is large (>100 MB working tree) or if write volume is high.
 
+The memory reporter logs a breakdown when the Go heap exceeds `MEM_REPORT_THRESHOLD_MIB` or non-reclaimable cgroup memory (`anon`) reaches 80 % of `memory.max`, so a small-limit deployment warns as the process approaches its limit, not when page cache fills it.
+
 ### Upgrades
 
 - New image tag → rolling restart re-pulls the image; existing PVC data is reused, so no re-clone is needed. The deployed tag is pinned by the `VERSION` variable in `~/Documents/workspaces/nuke/git-rest/Makefile`, which is the source of truth for what gets applied.

@@ -33,12 +33,13 @@ type Reporter interface {
 }
 
 // New returns a Reporter that ticks every interval and, when the Go heap in use
-// or the container's cgroup usage reaches thresholdBytes, logs a breakdown.
+// reaches thresholdBytes or non-reclaimable cgroup memory approaches memory.max,
+// logs a breakdown.
 //
-// Both signals are checked because they fail independently: the cgroup figure
-// includes page cache, so a container can sit at its limit with a tiny heap,
-// while a runaway allocation can exceed the threshold long before the cgroup
-// notices. Reporting only one would miss the other's failure mode.
+// The signals are checked because they fail independently: the cgroup limit is
+// approached by non-reclaimable memory, so a container can sit at its limit with
+// a tiny heap, while a runaway allocation can exceed the threshold long before
+// the cgroup notices. Reporting only one would miss the other's failure mode.
 //
 // topN bounds how many allocation sites are logged per report, largest first.
 func New(interval time.Duration, thresholdBytes uint64, topN int) Reporter {
@@ -53,6 +54,29 @@ type reporter struct {
 	interval       time.Duration
 	thresholdBytes uint64
 	topN           int
+}
+
+// cgroupBreachPercent is the fraction of memory.max at which the cgroup leg
+// fires. Non-reclaimable memory approaching the limit is what precedes an OOM;
+// page cache is reclaimed instead, so it is not measured against this budget.
+const cgroupBreachPercent = 80
+
+// exceedsThreshold reports whether memory has reached a level worth logging.
+// Two conditions are checked, each against its own budget:
+//   - heapInuse >= thresholdBytes: a runaway Go allocation.
+//   - maxBytes > 0 && anon*100 >= maxBytes*cgroupBreachPercent: non-reclaimable memory is
+//     close to memory.max, the condition that precedes an OOM. The anon figure
+//     covers any git child process (repack, gc) as well as the process's own heap.
+//
+// memory.current is deliberately not compared against any budget: it includes
+// reclaimable page cache, so on a repo-sized working set it sits above any fixed
+// byte budget even when the process is healthy, and on a small cgroup it fills
+// the limit without the process being at risk.
+func exceedsThreshold(heapInuse, anon, maxBytes, thresholdBytes uint64) bool {
+	if heapInuse >= thresholdBytes {
+		return true
+	}
+	return maxBytes > 0 && anon*100 >= maxBytes*cgroupBreachPercent
 }
 
 // Run ticks until ctx is cancelled, reporting on each tick that crosses the
@@ -77,7 +101,7 @@ func (r *reporter) report(ctx context.Context) {
 
 	cg := readCgroupMemory()
 
-	if max(ms.HeapInuse, cg.currentBytes) < r.thresholdBytes {
+	if !exceedsThreshold(ms.HeapInuse, cg.anonBytes, cg.maxBytes, r.thresholdBytes) {
 		return
 	}
 
