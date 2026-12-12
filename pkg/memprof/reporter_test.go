@@ -113,6 +113,38 @@ var _ = Describe("Reporter", func() {
 		})
 	})
 
+	Describe("ExceedsThreshold", func() {
+		mib := func(n uint64) uint64 { return n * 1024 * 1024 }
+
+		DescribeTable("decides whether to report",
+			func(heapInuse, anon, maxBytes, threshold uint64, want bool) {
+				Expect(
+					memprof.ExceedsThreshold(heapInuse, anon, maxBytes, threshold),
+				).To(Equal(want))
+			},
+			Entry("page cache heavy, healthy",
+				mib(6), mib(25), mib(1536), mib(256), false),
+			Entry("Go heap breach",
+				mib(300), mib(25), mib(1536), mib(256), true),
+			Entry("non-reclaimable memory approaching memory.max",
+				mib(6), mib(1300), mib(1536), mib(256), true),
+			Entry("child process breach on a small cgroup",
+				mib(6), mib(90), mib(100), mib(256), true),
+			Entry("page cache fills a small limit (docs baseline 100Mi)",
+				mib(6), mib(25), mib(100), mib(256), false),
+			Entry("page cache fills the chart default (256Mi)",
+				mib(6), mib(25), mib(256), mib(256), false),
+			Entry("no limit set",
+				mib(6), mib(25), uint64(0), mib(256), false),
+			Entry("heap breach, no limit set",
+				mib(300), mib(25), uint64(0), mib(256), true),
+			Entry("anon at 79 % of max",
+				mib(6), mib(790), mib(1000), mib(256), false),
+			Entry("anon at 80 % of max",
+				mib(6), mib(800), mib(1000), mib(256), true),
+		)
+	})
+
 	Describe("ParseUint", func() {
 		DescribeTable("parses",
 			func(input string, expected uint64) {

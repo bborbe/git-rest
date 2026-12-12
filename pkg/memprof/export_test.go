@@ -13,6 +13,9 @@ var (
 	ReadKeyValues    = readKeyValues
 	ReadUintFromFile = readUintFromFile
 	ReadCgroupMemory = readCgroupMemory
+	// ExceedsThreshold is the pure breach decision, so the test package can
+	// drive it directly instead of forcing a real process over a threshold.
+	ExceedsThreshold = exceedsThreshold
 )
 
 // TestProcess is a process with exported fields, so the external test package
