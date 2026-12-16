@@ -66,6 +66,8 @@ spec:
               value: '/data'
             - name: PULL_INTERVAL
               value: {{ $.Values.pullInterval | quote }}
+            - name: PULL_TIMEOUT
+              value: {{ default (default "60s" $.Values.pullTimeout) $vault.pullTimeout | quote }}
             - name: GIT_REMOTE_URL
               value: {{ required (printf "vaults[%s].repoUrl is required" $vault.name) $vault.repoUrl | quote }}
             - name: GIT_SSH_KEY

@@ -20,6 +20,15 @@ logLevel: "2"
 # Background puller fetch+rebase interval.
 pullInterval: "30s"
 
+# Per-pull timeout, passed to git-rest as PULL_TIMEOUT. The default "60s" matches
+# git-rest's own default. The pre-pull flush budget is one third of it
+# (`flush_deadline = pull_start + pullTimeout/3`), so at the default a push that
+# needs longer than 20 s is killed at the flush deadline. A vault may override
+# this with `vaults[].pullTimeout`. The value is a quoted duration string;
+# disabling requires "0s" — an unquoted numeric 0 is indistinguishable from unset
+# because Helm's `default` treats 0 as empty.
+pullTimeout: "60s"
+
 # startupProbe budget for the INITIAL CLONE. git-rest clones before it starts
 # listening, so until the clone finishes there is no HTTP server to probe and
 # nothing suppresses liveness — without this probe a slow clone is killed mid-way
@@ -90,6 +99,8 @@ alerts:
 #       # known by-design backlog (e.g. 1). 0 is indistinguishable from unset
 #       # because Helm's `default` treats 0 as empty, so the default must stay 0.
 #       quarantineBacklogThreshold: 0
+#       # Optional: overrides the top-level pullTimeout for this vault.
+#       pullTimeout: "120s"
 #       existingSecret: vault-obsidian-openclaw   # keys: ssh-key, gateway-secret, sentry-dsn
 #       # Optional, writeMode only: resolve pull conflicts through vault-api's
 #       # merge rules. VAULT_API_SECRET is taken from this vault's own

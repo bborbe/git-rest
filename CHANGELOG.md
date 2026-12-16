@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: add a pullTimeout chart value that renders the PULL_TIMEOUT env, defaulting to git-rest's 60s and overridable per vault
+
 ## v0.48.3
 
 - fix: stop the memory reporter warning on reclaimable page cache
