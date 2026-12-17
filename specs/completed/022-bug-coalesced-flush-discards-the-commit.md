@@ -1,5 +1,5 @@
 ---
-status: verifying
+status: completed
 tags:
     - dark-factory
     - spec
@@ -8,7 +8,9 @@ approved: "2026-10-24T20:34:18Z"
 generating: "2026-10-24T20:44:29Z"
 prompted: "2026-10-24T20:54:42Z"
 verifying: "2026-10-24T20:59:29Z"
+completed: "2026-12-17T21:16:43Z"
 branch: dark-factory/bug-coalesced-flush-discards-the-commit
+task: 22ec31fc-7655-5aa4-8478-2c5fdcf2b9ce
 ---
 
 > **The budget constraint is superseded by the decoupled flush budget (2026-12-17).** The pre-pull flush now runs in its own goroutine on its own budget (`--flush-timeout` / `FLUSH_TIMEOUT`, default `10m`), independent of the pull deadline — the retry fetch after a rejected push can take minutes while the server builds the pack. `Pull` waits for the flush only until its own context expires (`git-rest: pull skipped: flush still running at pull deadline`), and a flush cut by its own budget logs `git-rest: flush deadline exceeded`. The retained-commit rule below is unchanged.
