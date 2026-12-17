@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.49.1
 
 - fix: run the claim-ref push on a bounded context detached from the caller's request context, so a caller timeout no longer kills an in-flight push
 
