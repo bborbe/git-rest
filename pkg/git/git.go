@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/bborbe/errors"
+	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/git-rest/pkg/metrics"
@@ -2621,16 +2622,16 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 	}
 	done := make(chan struct{})
 	g.flushDone = done
-	go func() {
+	timeout := g.flushTimeoutOrDefault().Duration()
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	_ = run.Run(flushCtx, func(flushCtx context.Context) error {
+		defer cancel()
 		defer func() {
 			g.flushMu.Lock()
 			g.flushDone = nil
 			g.flushMu.Unlock()
 			close(done)
 		}()
-		timeout := g.flushTimeoutOrDefault().Duration()
-		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		defer cancel()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if err := g.flushPendingLocked(flushCtx); err != nil {
@@ -2644,7 +2645,8 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 			}
 			slog.WarnContext(ctx, "git-rest: flush pending writes before pull failed", "error", err)
 		}
-	}()
+		return nil
+	})
 	return done
 }
 
