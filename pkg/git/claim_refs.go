@@ -21,7 +21,24 @@ import (
 	"time"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 )
+
+// claimPushTimeout is the default budget for a claim-ref write's detached
+// operation context. It is at least 4x the measured p99 push duration (28.6 s),
+// so a started push completes at the origin even after the caller's request
+// context is cancelled.
+const claimPushTimeout = libtime.Duration(120 * time.Second)
+
+// claimPushTimeoutOrDefault returns the configured claim-push budget, or the
+// default when the field is unset (a git built by struct literal would
+// otherwise get a zero budget).
+func (g *git) claimPushTimeoutOrDefault() libtime.Duration {
+	if g.claimPushTimeout <= 0 {
+		return claimPushTimeout
+	}
+	return g.claimPushTimeout
+}
 
 // emptyTreeSHA is the object id of git's empty tree. Claim commits sit on it so
 // they are parentless and carry no content.
@@ -527,15 +544,27 @@ func (g *git) PutClaimRef(
 	if err != nil {
 		return "", errors.Wrap(ctx, err, "marshal claim commit message")
 	}
-	out, err := g.runCmdOutput(ctx, g.repoPath, "commit-tree", emptyTreeSHA, "-m", string(message))
+	opCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		g.claimPushTimeoutOrDefault().Duration(),
+	)
+	defer cancel()
+	out, err := g.runCmdOutput(
+		opCtx,
+		g.repoPath,
+		"commit-tree",
+		emptyTreeSHA,
+		"-m",
+		string(message),
+	)
 	if err != nil {
-		return "", errors.Wrap(ctx, err, "git commit-tree")
+		return "", errors.Wrap(opCtx, err, "git commit-tree")
 	}
 	sha := strings.TrimSpace(string(out))
-	if err := g.pushClaimRef(ctx, key, request.ExpectedSHA, sha); err != nil {
+	if err := g.pushClaimRef(opCtx, key, request.ExpectedSHA, sha); err != nil {
 		return "", err
 	}
-	g.updateClaimMirrorRef(ctx, key, sha)
+	g.updateClaimMirrorRef(opCtx, key, sha)
 	return sha, nil
 }
 
@@ -557,10 +586,15 @@ func (g *git) DeleteClaimRef(ctx context.Context, key string, expectedSHA string
 	if !g.hasRemote(ctx) {
 		return errors.Wrap(ctx, ErrNoRemote, "no origin remote configured")
 	}
-	if err := g.pushClaimRef(ctx, key, expectedSHA, ""); err != nil {
+	opCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		g.claimPushTimeoutOrDefault().Duration(),
+	)
+	defer cancel()
+	if err := g.pushClaimRef(opCtx, key, expectedSHA, ""); err != nil {
 		return err
 	}
-	g.removeClaimMirrorRef(ctx, key)
+	g.removeClaimMirrorRef(opCtx, key)
 	return nil
 }
 
