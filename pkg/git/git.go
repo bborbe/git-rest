@@ -1114,16 +1114,37 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 	g.metrics.SetWritePending(len(g.pending))
 }
 
+// lockWithContext acquires g.mu unless ctx ends first. A background flush holds
+// g.mu for up to flushTimeout, so a caller with a deadline (notably the SIGTERM
+// shutdown flush, which must finish inside its 10 s budget) must not wait on
+// g.mu.Lock() past that deadline.
+func (g *git) lockWithContext(ctx context.Context) error {
+	for {
+		if g.mu.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 // FlushPending commits and pushes the pending write set.
 func (g *git) FlushPending(ctx context.Context) error {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "flush pending writes")
+	}
 	defer g.mu.Unlock()
 	return g.flushPendingLocked(ctx)
 }
 
 // FlushPendingIfDue flushes when the trailing delay or max-delay has elapsed.
 func (g *git) FlushPendingIfDue(ctx context.Context) error {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "flush pending writes")
+	}
 	defer g.mu.Unlock()
 	if len(g.pending) == 0 {
 		return nil
@@ -2634,6 +2655,14 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 		}()
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if len(g.pending) > 0 {
+			slog.InfoContext(
+				ctx,
+				"git-rest: flush started",
+				"flush_timeout", timeout.String(),
+				"paths", len(g.pending),
+			)
+		}
 		if err := g.flushPendingLocked(flushCtx); err != nil {
 			if errors.Is(flushCtx.Err(), context.DeadlineExceeded) {
 				slog.WarnContext(
@@ -2677,6 +2706,7 @@ func (g *git) Pull(ctx context.Context) error {
 		slog.WarnContext(
 			ctx,
 			"git-rest: pull skipped: flush still running at pull deadline",
+			"flush_timeout", g.flushTimeoutOrDefault().String(),
 			"error", ctx.Err(),
 		)
 		return nil
