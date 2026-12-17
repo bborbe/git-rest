@@ -1,11 +1,15 @@
 ---
-status: verifying
+status: completed
 approved: "2026-10-22T14:28:37Z"
 generating: "2026-10-22T14:29:24Z"
 prompted: "2026-10-22T14:37:42Z"
 verifying: "2026-10-22T14:55:11Z"
+completed: "2026-12-17T21:16:43Z"
 branch: dark-factory/flush-timeout-isolation
+task: 22ec31fc-7655-5aa4-8478-2c5fdcf2b9ce
 ---
+
+> **The budget rule is superseded by the decoupled flush budget (2026-12-17).** The pre-pull flush now runs in its own goroutine on its own budget (`--flush-timeout` / `FLUSH_TIMEOUT`, default `10m`), independent of the pull deadline: the retry fetch after a rejected push can take minutes on a large repository (server-side pack build), far longer than a third of the pull budget allows. `Pull` waits for the flush only until its own context expires and logs `git-rest: pull skipped: flush still running at pull deadline`; the flush keeps running on its budget and the next pull cycle picks up its result. The cut-off record `git-rest: flush deadline exceeded before pull` is replaced by `git-rest: flush deadline exceeded` with a `timeout` attribute.
 
 > **Superseded in part by `022-bug-coalesced-flush-discards-the-commit`.** A flush that committed now keeps its commit when its push fails or is cut at its own deadline, and clears the pending set: the paths are no longer left staged, and the dirty-tree rescue is no longer a cut flush's recovery path. What this spec established and 022 keeps is the budget rule — the pre-pull flush stays within one third of the pull budget — and the exact `git-rest: flush deadline exceeded before pull` record. `TestFlushDeadlineCut` and `TestFlushRescueLandsAfterFlushDeadline` were rewritten to the retained-commit contract.
 

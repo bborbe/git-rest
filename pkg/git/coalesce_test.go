@@ -28,6 +28,17 @@ func newCoalesceFixtureWithMetrics(
 	config git.CoalesceConfig,
 ) (git.Git, *mocks.FakeMetrics, string, string) {
 	t.Helper()
+	return newCoalesceFixtureWithMetricsAndOptions(t, config)
+}
+
+// newCoalesceFixtureWithMetricsAndOptions is newCoalesceFixtureWithMetrics with
+// extra git options, e.g. git.WithFlushTimeout.
+func newCoalesceFixtureWithMetricsAndOptions(
+	t *testing.T,
+	config git.CoalesceConfig,
+	extra ...git.GitOption,
+) (git.Git, *mocks.FakeMetrics, string, string) {
+	t.Helper()
 	root := t.TempDir()
 	bare := filepath.Join(root, "origin.git")
 	mustGit(t, root, "init", "--bare", bare)
@@ -59,13 +70,14 @@ func newCoalesceFixtureWithMetrics(
 	configureClaimIdentity(t, work)
 
 	fake := &mocks.FakeMetrics{}
+	options := append([]git.GitOption{git.WithCoalesce(config)}, extra...)
 	client := git.New(
 		work,
 		fake,
 		libtime.NewCurrentDateTime(),
 		"",
 		git.NewMarkerResolver(work),
-		git.WithCoalesce(config),
+		options...,
 	)
 	return client, fake, work, bare
 }
@@ -75,6 +87,17 @@ func newCoalesceFixtureWithMetrics(
 func newCoalesceFixture(t *testing.T, config git.CoalesceConfig) (git.Git, string, string) {
 	t.Helper()
 	client, _, work, bare := newCoalesceFixtureWithMetrics(t, config)
+	return client, work, bare
+}
+
+// newCoalesceFixtureWithOptions is newCoalesceFixture with extra git options.
+func newCoalesceFixtureWithOptions(
+	t *testing.T,
+	config git.CoalesceConfig,
+	extra ...git.GitOption,
+) (git.Git, string, string) {
+	t.Helper()
+	client, _, work, bare := newCoalesceFixtureWithMetricsAndOptions(t, config, extra...)
 	return client, work, bare
 }
 

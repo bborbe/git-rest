@@ -58,7 +58,8 @@ vaults:
 | `image.pullSecrets` | `[]` | private registry pull secrets |
 | `logLevel` | `"2"` | glog `-v` level |
 | `pullInterval` | `"30s"` | puller fetch+rebase interval |
-| `pullTimeout` | `"60s"` | `PULL_TIMEOUT` — per-pull timeout. The pre-pull flush budget is one third of it (`flush_deadline = pull_start + pullTimeout/3`). A quoted duration string; `"0s"` disables. Overridable per vault with `vaults[].pullTimeout` |
+| `pullTimeout` | `"60s"` | `PULL_TIMEOUT` — per-pull timeout. A quoted duration string; `"0s"` disables. Overridable per vault with `vaults[].pullTimeout` |
+| `flushTimeout` | `"10m"` | `FLUSH_TIMEOUT` — budget for the pre-pull flush, independent of `pullTimeout` (the retry fetch after a rejected push can take minutes). Overridable per vault with `vaults[].flushTimeout` |
 | `startupProbe.initialDelaySeconds` / `.periodSeconds` / `.timeoutSeconds` / `.failureThreshold` | `10` / `10` / `5` / `30` | budget for the **initial clone** (10 + 30×10 ≈ 5 min). Raise `failureThreshold` for a large repo — a vault repo runs to hundreds of MB and a slow first clone is killed mid-way, leaving a partial `.git` that `cloneIfNeeded` then accepts, so the pod reports Ready while serving an empty tree |
 | `sentry.proxy` | `""` | `SENTRY_PROXY` URL |
 | `affinity` | `{}` | node affinity for every vault STS |
@@ -66,8 +67,9 @@ vaults:
 | `resources` | 20m/50Mi → 500m/256Mi | per-vault container resources |
 | `keel.enabled` | `false` | keel registry-poll auto-redeploy |
 | `alerts.enabled` | `false` | quant Alert CRs (needs the CRD) |
-| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, quarantineBacklogThreshold?, pullTimeout?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
+| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, quarantineBacklogThreshold?, pullTimeout?, flushTimeout?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
 | `vaults[].pullTimeout` | `""` (top-level `pullTimeout`) | per-vault override of `PULL_TIMEOUT`; a quoted duration string, e.g. `"120s"` |
+| `vaults[].flushTimeout` | `""` (top-level `flushTimeout`) | per-vault override of `FLUSH_TIMEOUT`; a quoted duration string, e.g. `"20m"` |
 | `vaults[].quarantineBacklogThreshold` | `0` | quarantined files a vault tolerates before the `quarantine-backlog-warning` alert fires. Default `0` alerts on any quarantined file; raise it to tolerate a known by-design backlog. `0` is indistinguishable from unset because Helm's `default` treats `0` as empty, so the default must stay `0` |
 | `vaults[].vaultApi.url` | `""` (off) | vault-api base URL, e.g. `http://vault-api-personal:9090`. Set it on a vault-write instance to resolve pull conflicts through vault-api's merge rules; empty keeps the YAML-only resolver |
 

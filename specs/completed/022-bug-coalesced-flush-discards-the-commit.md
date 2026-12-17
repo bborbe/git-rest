@@ -1,5 +1,5 @@
 ---
-status: verifying
+status: completed
 tags:
     - dark-factory
     - spec
@@ -8,8 +8,12 @@ approved: "2026-10-24T20:34:18Z"
 generating: "2026-10-24T20:44:29Z"
 prompted: "2026-10-24T20:54:42Z"
 verifying: "2026-10-24T20:59:29Z"
+completed: "2026-12-17T21:16:43Z"
 branch: dark-factory/bug-coalesced-flush-discards-the-commit
+task: 22ec31fc-7655-5aa4-8478-2c5fdcf2b9ce
 ---
+
+> **The budget constraint is superseded by the decoupled flush budget (2026-12-17).** The pre-pull flush now runs in its own goroutine on its own budget (`--flush-timeout` / `FLUSH_TIMEOUT`, default `10m`), independent of the pull deadline — the retry fetch after a rejected push can take minutes while the server builds the pack. `Pull` waits for the flush only until its own context expires (`git-rest: pull skipped: flush still running at pull deadline`), and a flush cut by its own budget logs `git-rest: flush deadline exceeded`. The retained-commit rule below is unchanged.
 
 ## Summary
 
@@ -342,7 +346,7 @@ No `git` state read belongs in this rung. Every branch-relative assertion above 
 
 - **Do not change `WRITE_COALESCE`'s default.** It stays `true`, and no flag, environment variable, or chart value is added to make the fix opt-in. The behavior change applies to every write-enabled vault on upgrade.
 - **Spec 021's "leaves the paths staged" guarantee is superseded**, together with the rescue-after-cut claim that depends on it. `specs/in-progress/021-flush-timeout-isolation.md` states both — its Goal ("a pull cycle in which the flush cannot complete still performs the dirty-tree rescue and pushes the rescue branch"), its assumption that "a rejected flush is recoverable: the staged work survives on disk", and its failure-mode row that the batch "stays staged and is retried next cycle". The implementing prompt amends that spec so a reader of 021 finds the supersession, and rewrites its two tests: `TestFlushDeadlineCut` and `TestFlushRescueLandsAfterFlushDeadline`. What 021 established and this spec keeps is the budget rule — the flush deadline stays at most a third of the pull budget, and the cut-off record keeps its exact text.
-- **The budget split stays as spec 021 left it.** The pre-pull flush is still bounded to one third of the pull budget, and the retained commit's delivery now runs inside `syncWithUpstream` on the remaining two thirds. A contended remote can therefore consume the merge and rescue budget in that cycle, which is a real cost of this change and not a defect to fix: do not widen the budget, do not move the delivery push back into the flush, and do not add a separate push budget.
+- **The budget split stays as spec 021 left it.** ~~The pre-pull flush is still bounded to one third of the pull budget ... do not add a separate push budget.~~ **Superseded 2026-12-17:** the pre-pull flush runs on its own `FLUSH_TIMEOUT` budget (default `10m`), independent of the pull deadline — a retry fetch that outlives the pull budget is what left the dev openclaw vault unable to push. The retained-commit rule is unchanged.
 - **Do not touch the vault-api.** Its merge endpoint, request and response shapes, `apply: false` contract, gateway-secret header, and caller header are unchanged. This spec changes when git-rest reaches the resolver, not what the resolver or vault-api does.
 - **The push-retry helper must not hide the conflict either.** `retryPush` still aborts its own half-finished merge before returning, and the doc comment that claims the pull path's conflict machinery is never entered from there is corrected to state that the retained commit carries the conflict to the next pull. Do not start resolving conflicts inside the retry.
 - **Errors are wrapped with `github.com/bborbe/errors`** — never `fmt.Errorf`.
