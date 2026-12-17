@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: run the pre-pull flush in its own goroutine on its own FLUSH_TIMEOUT budget (default 10m), independent of the pull deadline, so a retry fetch that outlives the pull budget still converges; a pull whose context expires while the flush runs returns and the next cycle picks up the result. Adds the flushTimeout chart value.
+- fix: run the pre-pull flush in its own goroutine on its own FLUSH_TIMEOUT budget (default 10m), independent of the pull deadline, so a retry fetch that outlives the pull budget still converges; a pull whose context expires while the flush runs returns and the next cycle picks up the result. Every repository operation now waits for the repository lock only until its own context ends, so a long flush no longer blocks the HTTP routes or the shutdown flush past their deadlines. Adds the flushTimeout chart value.
 
 ## v0.49.1
 

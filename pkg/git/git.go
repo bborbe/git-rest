@@ -828,7 +828,10 @@ func (g *git) WriteFile(ctx context.Context, path string, content []byte) error 
 		return errors.Wrap(ctx, err, "validate path")
 	}
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		g.metrics.IncGitOperationError("write_file")
+		return errors.Wrap(ctx, err, "write file lock")
+	}
 	defer g.mu.Unlock()
 
 	fullPath := filepath.Join(g.repoPath, path)
@@ -856,7 +859,10 @@ func (g *git) WriteFileIfAbsent(ctx context.Context, path string, content []byte
 		return errors.Wrap(ctx, err, "validate path")
 	}
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		g.metrics.IncGitOperationError("write_file")
+		return errors.Wrap(ctx, err, "write file lock")
+	}
 	defer g.mu.Unlock()
 
 	fullPath := filepath.Join(g.repoPath, path)
@@ -1114,10 +1120,11 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 	g.metrics.SetWritePending(len(g.pending))
 }
 
-// lockWithContext acquires g.mu unless ctx ends first. A background flush holds
-// g.mu for up to flushTimeout, so a caller with a deadline (notably the SIGTERM
-// shutdown flush, which must finish inside its 10 s budget) must not wait on
-// g.mu.Lock() past that deadline.
+// lockWithContext acquires g.mu unless ctx ends first. Every repository
+// operation serializes on g.mu, and a background flush holds it for up to
+// flushTimeout, so a caller with a deadline — an HTTP request, the SIGTERM
+// shutdown flush — waits only until its context ends instead of blocking behind
+// the flush for minutes.
 func (g *git) lockWithContext(ctx context.Context) error {
 	for {
 		if g.mu.TryLock() {
@@ -1269,7 +1276,9 @@ func (g *git) flushCommitMessageLocked(paths []string) string {
 // RecoverPendingWrites commits and pushes paths left staged in the index by a
 // crash. It runs before the HTTP server starts, so it is the only writer.
 func (g *git) RecoverPendingWrites(ctx context.Context) error {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "recover pending writes lock")
+	}
 	defer g.mu.Unlock()
 
 	out, err := g.runCmdOutput(ctx, g.repoPath, "diff", "--cached", "--name-only")
@@ -1340,7 +1349,10 @@ func (g *git) DeleteFile(ctx context.Context, path string) error {
 		return errors.Wrap(ctx, err, "validate path")
 	}
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		g.metrics.IncGitOperationError("delete_file")
+		return errors.Wrap(ctx, err, "delete file lock")
+	}
 	defer g.mu.Unlock()
 
 	// Flush pending writes first: a delete that jumped the queue would leave the
@@ -1394,7 +1406,10 @@ func (g *git) ReadFile(ctx context.Context, path string) ([]byte, error) {
 		return nil, errors.Wrap(ctx, err, "validate path")
 	}
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		g.metrics.IncGitOperationError("read_file")
+		return nil, errors.Wrap(ctx, err, "read file lock")
+	}
 	defer g.mu.Unlock()
 
 	fullPath := filepath.Join(g.repoPath, path)
@@ -1418,7 +1433,10 @@ func (g *git) ListFiles(ctx context.Context, pattern string) ([]string, error) {
 		g.metrics.ObserveGitOperation("list_files", time.Since(time.Time(start)).Seconds())
 	}()
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		g.metrics.IncGitOperationError("list_files")
+		return nil, errors.Wrap(ctx, err, "list files lock")
+	}
 	defer g.mu.Unlock()
 
 	out, err := g.runCmdOutput(ctx, g.repoPath, "ls-files")
@@ -2653,7 +2671,10 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 			g.flushMu.Unlock()
 			close(done)
 		}()
-		g.mu.Lock()
+		if err := g.lockWithContext(flushCtx); err != nil {
+			slog.WarnContext(ctx, "git-rest: flush lock wait cancelled", "error", err)
+			return nil
+		}
 		defer g.mu.Unlock()
 		if len(g.pending) > 0 {
 			slog.InfoContext(
@@ -2712,7 +2733,9 @@ func (g *git) Pull(ctx context.Context) error {
 		return nil
 	}
 
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "pull lock")
+	}
 	defer g.mu.Unlock()
 	// Refresh the backlog gauge once per pull cycle, after the merge attempt has
 	// resolved. Registering this defer after the unlock defer keeps the walk under
@@ -2981,7 +3004,9 @@ func (g *git) rescueDirtyTree(ctx context.Context, upstream, resetRef string) er
 
 // Clone clones remoteURL into the repository path.
 func (g *git) Clone(ctx context.Context, remoteURL RemoteURL) error {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "clone lock")
+	}
 	defer g.mu.Unlock()
 	start := g.currentDateTimeGetter.Now()
 	defer func() { g.metrics.ObserveGitOperation("clone", time.Since(time.Time(start)).Seconds()) }()
@@ -2996,7 +3021,9 @@ func (g *git) Clone(ctx context.Context, remoteURL RemoteURL) error {
 
 // Init initialises a new empty git repository at the repo path.
 func (g *git) Init(ctx context.Context) error {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return errors.Wrap(ctx, err, "init lock")
+	}
 	defer g.mu.Unlock()
 	start := g.currentDateTimeGetter.Now()
 	defer func() { g.metrics.ObserveGitOperation("init", time.Since(time.Time(start)).Seconds()) }()
@@ -3181,7 +3208,9 @@ func (g *git) hasRemote(ctx context.Context) bool {
 
 // Status returns the current working-tree and push-pending state.
 func (g *git) Status(ctx context.Context) (Status, error) {
-	g.mu.Lock()
+	if err := g.lockWithContext(ctx); err != nil {
+		return Status{}, errors.Wrap(ctx, err, "status lock")
+	}
 	defer g.mu.Unlock()
 
 	var s Status

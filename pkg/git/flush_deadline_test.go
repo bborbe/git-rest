@@ -287,6 +287,49 @@ func TestFlushPendingRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	}
 }
 
+// TestWriteFileRespectsDeadlineDuringBackgroundFlush proves the HTTP write path
+// is not blocked past its own context while a background flush holds the
+// repository mutex: a write whose context ends fails at its deadline instead of
+// hanging behind the flush for minutes.
+func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
+	client, _, _, bare := newCoalesceFixtureWithMetricsAndOptions(t, git.CoalesceConfig{
+		Enabled:  true,
+		Delay:    time.Hour,
+		MaxDelay: time.Hour,
+	})
+	ctx := context.Background()
+	if err := client.WriteFile(ctx, "notes/x.md", []byte("L")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	installSlowAcceptPreReceive(t, bare, 2*time.Second)
+
+	pullCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := client.Pull(pullCtx); err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer writeCancel()
+	started := time.Now()
+	if err := client.WriteFile(writeCtx, "notes/y.md", []byte("M")); err == nil {
+		t.Fatal("want WriteFile to fail at its deadline while the background flush holds the mutex")
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("WriteFile blocked for %v past its 200ms deadline", elapsed)
+	}
+
+	landed := waitFor(t, 15*time.Second, func() bool {
+		return strings.Contains(
+			mustGit(t, bare, "log", "--format=%s", "main"),
+			"git-rest: update notes/x.md",
+		)
+	})
+	if !landed {
+		t.Fatal("background flush did not land after WriteFile returned")
+	}
+}
+
 // TestFlushDeadlineCut proves a flush that cannot finish is cut at its own
 // deadline, retains its commit and clears the pending set, and does not fail
 // the pull: the pull delivers the retained commit in the same cycle.
