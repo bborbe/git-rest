@@ -93,6 +93,17 @@ func SetClaimMirrorFreshAtForTest(g Git, at time.Time) {
 	impl.claimMirrorMu.Unlock()
 }
 
+// ClaimPushTimeoutForTest returns the effective claim-push timeout budget a Git
+// was constructed with, including the default when no option was passed. Test
+// builds only.
+func ClaimPushTimeoutForTest(g Git) libtime.Duration {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("ClaimPushTimeoutForTest: Git is not a *git")
+	}
+	return impl.claimPushTimeoutOrDefault()
+}
+
 // ClaimMirrorFreshAtForTest returns the recorded last-claims-fetch time.
 // Test builds only.
 func ClaimMirrorFreshAtForTest(g Git) time.Time {

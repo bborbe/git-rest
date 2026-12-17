@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: run the claim-ref push on a bounded context detached from the caller's request context, so a caller timeout no longer kills an in-flight push
+
 ## v0.49.0
 
 - feat: add a pullTimeout chart value that renders the PULL_TIMEOUT env, defaulting to git-rest's 60s and overridable per vault

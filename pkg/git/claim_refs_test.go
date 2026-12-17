@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	libtime "github.com/bborbe/time"
 
@@ -1038,6 +1039,144 @@ func TestClaimListFailureObservesLsRemote(t *testing.T) {
 	}
 	if got := countObservedOperation(fake, "ls-remote"); got != 1 {
 		t.Fatalf("expected exactly one ls-remote observation on failure, got %d", got)
+	}
+}
+
+// installSlowClaimPreReceiveHook installs a pre-receive hook on the bare origin
+// that touches marker, sleeps two seconds, then accepts the push. The marker
+// proves the push reached the origin while the hook is still holding it open.
+// The hook is paired with core.hooksPath hooks because a global core.hooksPath
+// would otherwise override $GIT_DIR/hooks.
+func installSlowClaimPreReceiveHook(t *testing.T, bare string) string {
+	t.Helper()
+	marker := filepath.Join(bare, "slow-claim-hook.marker")
+	hooksDir := filepath.Join(bare, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	hook := "#!/bin/sh\n" +
+		"touch " + shellQuote(marker) + "\n" +
+		"sleep 2\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatalf("write pre-receive hook: %v", err)
+	}
+	mustGit(t, bare, "config", "core.hooksPath", "hooks")
+	return marker
+}
+
+// cancelWhenMarkerAppears cancels cancel as soon as marker exists, polling for
+// at most five seconds, and returns a channel closed when the watcher stops.
+func cancelWhenMarkerAppears(marker string, cancel context.CancelFunc) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	return done
+}
+
+func TestClaimPutSurvivesCallerCancel(t *testing.T) {
+	fixture := newClaimFixture(t)
+	marker := installSlowClaimPreReceiveHook(t, fixture.bare)
+	key := "claims/task/t-42"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watcherDone := cancelWhenMarkerAppears(marker, cancel)
+
+	sha, err := fixture.clientA.PutClaimRef(ctx, key, git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	})
+	<-watcherDone
+
+	if err != nil {
+		t.Fatalf("PutClaimRef after caller cancel: %v", err)
+	}
+	if got := originRef(t, fixture.bare, "refs/"+key); got != sha {
+		t.Fatalf("origin ref %s, want %s", got, sha)
+	}
+	if got := originRef(t, fixture.cloneA, "refs/claim-mirror/task/t-42"); got != sha {
+		t.Fatalf("local mirror ref %s, want %s", got, sha)
+	}
+}
+
+func TestClaimDeleteSurvivesCallerCancel(t *testing.T) {
+	fixture := newClaimFixture(t)
+	key := "claims/task/t-42"
+	seed, err := fixture.clientA.PutClaimRef(context.Background(), key, git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	})
+	if err != nil {
+		t.Fatalf("seed PutClaimRef: %v", err)
+	}
+	marker := installSlowClaimPreReceiveHook(t, fixture.bare)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watcherDone := cancelWhenMarkerAppears(marker, cancel)
+
+	err = fixture.clientA.DeleteClaimRef(ctx, key, seed)
+	<-watcherDone
+
+	if err != nil {
+		t.Fatalf("DeleteClaimRef after caller cancel: %v", err)
+	}
+	if !originRefAbsent(t, fixture.bare, "refs/"+key) {
+		t.Fatalf("origin ref still present after delete")
+	}
+	if !originRefAbsent(t, fixture.cloneA, "refs/claim-mirror/task/t-42") {
+		t.Fatalf("local mirror ref still present after delete")
+	}
+}
+
+func TestClaimPushTimeoutIsEnforced(t *testing.T) {
+	fixture := newClaimFixture(t)
+	marker := installSlowClaimPreReceiveHook(t, fixture.bare)
+	client := git.New(
+		fixture.cloneA,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		nil,
+		git.WithClaimPushTimeout(libtime.Duration(300*time.Millisecond)),
+	)
+	key := "claims/task/t-42"
+
+	start := time.Now()
+	_, err := client.PutClaimRef(context.Background(), key, git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	})
+	if err == nil {
+		t.Fatal("PutClaimRef with a 300ms budget: expected an error")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("PutClaimRef took %v, expected the 300ms budget to bound it", elapsed)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("slow-hook marker missing: the push did not reach the origin: %v", statErr)
+	}
+	if !originRefAbsent(t, fixture.bare, "refs/"+key) {
+		t.Fatalf("origin ref present despite the budget killing the push")
+	}
+}
+
+func TestClaimPushTimeoutDefaultsToAtLeast120s(t *testing.T) {
+	fixture := newClaimFixture(t)
+	client := newClaimClient(fixture.cloneA)
+	if got := git.ClaimPushTimeoutForTest(client).Duration(); got < 120*time.Second {
+		t.Fatalf("default claim push timeout %v, want >= 120s", got)
 	}
 }
 

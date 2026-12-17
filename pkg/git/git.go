@@ -214,6 +214,11 @@ type GitOptions struct {
 	// staleness bound is derived from it (twice the interval, floor 60 s).
 	// Zero uses the floor.
 	ClaimMirrorPullInterval libtime.Duration
+	// ClaimPushTimeout bounds the detached context a claim-ref write runs its
+	// push on. It is at least 4x the measured p99 push duration so a started
+	// push can finish at the origin after the caller has given up. Zero uses the
+	// default claimPushTimeout.
+	ClaimPushTimeout libtime.Duration
 }
 
 // GitOption modifies GitOptions.
@@ -231,6 +236,15 @@ func WithCoalesce(config CoalesceConfig) GitOption {
 func WithClaimMirrorPullInterval(interval libtime.Duration) GitOption {
 	return func(opts *GitOptions) {
 		opts.ClaimMirrorPullInterval = interval
+	}
+}
+
+// WithClaimPushTimeout sets the timeout budget for a claim-ref push. It bounds
+// the detached context a claim-ref write runs on so a started push completes at
+// the origin even after the caller's request context is cancelled.
+func WithClaimPushTimeout(timeout libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.ClaimPushTimeout = timeout
 	}
 }
 
@@ -256,6 +270,7 @@ func New(
 		coalesce:              gitOptions.Coalesce,
 		pending:               make(map[string]pendingWrite),
 		pullInterval:          gitOptions.ClaimMirrorPullInterval,
+		claimPushTimeout:      gitOptions.ClaimPushTimeout,
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -280,6 +295,7 @@ type git struct {
 	coalesce              CoalesceConfig
 	pending               map[string]pendingWrite
 	pullInterval          libtime.Duration
+	claimPushTimeout      libtime.Duration
 	claimMirrorMu         sync.RWMutex
 	claimMirrorFreshAt    time.Time
 }
