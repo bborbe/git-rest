@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/git-rest/pkg/git"
 )
@@ -114,11 +117,13 @@ func captureSlogLogsAtDebug() (*bytes.Buffer, func()) {
 // budgetLinePattern captures the three pre-formatted key=value pairs of the
 // per-cycle budget line.
 var budgetLinePattern = regexp.MustCompile(
-	`git-rest: pull budget pull_start=([^\s"]+) pull_deadline=([^\s"]+) flush_deadline=([^\s"]+)`,
+	`git-rest: pull budget pull_start=([^\s"]+) pull_deadline=([^\s"]+) flush_timeout=([^\s"]+)`,
 )
 
-// TestFlushBudgetLine proves Pull logs exactly one budget line per cycle and
-// that the flush deadline is at most a third of the remaining pull budget.
+// TestFlushBudgetLine proves Pull logs exactly one budget line per cycle, and
+// that the flush budget it reports is the configured flush timeout — its own
+// budget, independent of the pull deadline — rather than a third of the pull
+// budget.
 func TestFlushBudgetLine(t *testing.T) {
 	client, _, _ := newCoalesceFixture(t, git.CoalesceConfig{
 		Enabled:  true,
@@ -150,19 +155,16 @@ func TestFlushBudgetLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse pull_deadline %q: %v", match[2], err)
 	}
-	flushDeadline, err := time.Parse(time.RFC3339Nano, match[3])
+	flushTimeout, err := time.ParseDuration(match[3])
 	if err != nil {
-		t.Fatalf("parse flush_deadline %q: %v", match[3], err)
+		t.Fatalf("parse flush_timeout %q: %v", match[3], err)
 	}
-	if flushDeadline.Sub(pullStart) > pullDeadline.Sub(pullStart)/3+time.Millisecond {
+	if flushTimeout <= pullDeadline.Sub(pullStart) {
 		t.Fatalf(
-			"flush deadline %v exceeds a third of the pull budget %v",
-			flushDeadline.Sub(pullStart),
+			"flush timeout %v is not longer than the pull budget %v — the flush must not be bound by the pull deadline",
+			flushTimeout,
 			pullDeadline.Sub(pullStart),
 		)
-	}
-	if !flushDeadline.Before(pullDeadline) {
-		t.Fatalf("flush deadline %v not before pull deadline %v", flushDeadline, pullDeadline)
 	}
 
 	debugBuf, debugRestore := captureSlogLogsAtDebug()
@@ -170,11 +172,76 @@ func TestFlushBudgetLine(t *testing.T) {
 	if err := client.Pull(context.Background()); err != nil {
 		t.Fatalf("pull without deadline: %v", err)
 	}
-	if !strings.Contains(debugBuf.String(), "flush_deadline=none") {
-		t.Fatalf("want flush_deadline=none in %q", debugBuf.String())
+	if !strings.Contains(debugBuf.String(), "pull_deadline=none") {
+		t.Fatalf("want pull_deadline=none in %q", debugBuf.String())
 	}
-	if !strings.Contains(debugBuf.String(), "git-rest: flush deadline skipped: no pull deadline") {
-		t.Fatalf("want skipped-deadline log in %q", debugBuf.String())
+}
+
+// installSlowAcceptPreReceive installs a pre-receive hook on the bare origin
+// that sleeps delay and then accepts the push, so the flush's push takes
+// longer than a short pull context while still succeeding on its own budget.
+func installSlowAcceptPreReceive(t *testing.T, bare string, delay time.Duration) {
+	t.Helper()
+	hooksDir := filepath.Join(bare, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	seconds := delay.Seconds()
+	script := "#!/bin/sh\n" +
+		"sleep " + strconv.FormatFloat(seconds, 'f', 3, 64) + "\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(script), 0o750); err != nil {
+		t.Fatalf("write pre-receive hook: %v", err)
+	}
+	mustGit(t, bare, "config", "core.hooksPath", "hooks")
+}
+
+// TestFlushSurvivesPullDeadline proves the pre-pull flush is not bound by the
+// pull deadline: a pull whose context expires while the flush's push is still
+// in flight returns at its deadline, and the flush keeps running on its own
+// budget and lands the commit.
+func TestFlushSurvivesPullDeadline(t *testing.T) {
+	client, _, _, bare := newCoalesceFixtureWithMetricsAndOptions(t, git.CoalesceConfig{
+		Enabled:  true,
+		Delay:    time.Hour,
+		MaxDelay: time.Hour,
+	})
+	ctx := context.Background()
+	if err := client.WriteFile(ctx, "notes/x.md", []byte("L")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	installSlowAcceptPreReceive(t, bare, 2*time.Second)
+
+	buf, restore := captureSlogLogs()
+	defer restore()
+
+	pullCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if err := client.Pull(pullCtx); err != nil {
+		t.Fatalf("pull: %v, logs:\n%s", err, buf.String())
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("pull blocked on the flush for %v; want it to return at its deadline", elapsed)
+	}
+	if !strings.Contains(
+		buf.String(),
+		"git-rest: pull skipped: flush still running at pull deadline",
+	) {
+		t.Fatalf("want pull-skipped log, logs:\n%s", buf.String())
+	}
+
+	landed := waitFor(t, 15*time.Second, func() bool {
+		return strings.Contains(
+			mustGit(t, bare, "log", "--format=%s", "main"),
+			"git-rest: update notes/x.md",
+		)
+	})
+	if !landed {
+		t.Fatalf("flush did not land after the pull deadline, logs:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "git-rest: flush deadline exceeded") {
+		t.Fatalf("flush was cut at its own deadline, logs:\n%s", buf.String())
 	}
 }
 
@@ -182,11 +249,11 @@ func TestFlushBudgetLine(t *testing.T) {
 // deadline, retains its commit and clears the pending set, and does not fail
 // the pull: the pull delivers the retained commit in the same cycle.
 func TestFlushDeadlineCut(t *testing.T) {
-	client, fake, work, bare := newCoalesceFixtureWithMetrics(t, git.CoalesceConfig{
+	client, fake, work, bare := newCoalesceFixtureWithMetricsAndOptions(t, git.CoalesceConfig{
 		Enabled:  true,
 		Delay:    time.Hour,
 		MaxDelay: time.Hour,
-	})
+	}, git.WithFlushTimeout(libtime.Duration(1*time.Second)))
 	ctx := context.Background()
 	if err := client.WriteFile(ctx, "tasks/x.md", []byte("L")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -238,7 +305,7 @@ func TestFlushDeadlineCut(t *testing.T) {
 	if got := fake.IncWriteFlushArgsForCall(flushCalls - 1); got != "error" {
 		t.Fatalf("want last flush outcome error, got %q", got)
 	}
-	if !strings.Contains(buf.String(), "git-rest: flush deadline exceeded before pull") {
+	if !strings.Contains(buf.String(), "git-rest: flush deadline exceeded") {
 		t.Fatalf("want cut-off log in %q", buf.String())
 	}
 	// 8s, not the 6s this test carried before the retained-commit change: the
@@ -280,7 +347,7 @@ func TestFlushHealthyRemoteUnchanged(t *testing.T) {
 	if !pattern.MatchString(subjects[0]) {
 		t.Fatalf("unexpected subject %q", subjects[0])
 	}
-	if got := strings.Count(buf.String(), "git-rest: flush deadline exceeded before pull"); got != 0 {
+	if got := strings.Count(buf.String(), "git-rest: flush deadline exceeded"); got != 0 {
 		t.Fatalf("want no cut-off log, got %d in %q", got, buf.String())
 	}
 	if !strings.Contains(buf.String(), "git-rest: flushed pending writes") {
@@ -313,7 +380,7 @@ func TestFlushCoalescingOff(t *testing.T) {
 	if got := strings.Count(buf.String(), "git-rest: flushed pending writes"); got != 0 {
 		t.Fatalf("want no flush log, got %d in %q", got, buf.String())
 	}
-	if got := strings.Count(buf.String(), "git-rest: flush deadline exceeded before pull"); got != 0 {
+	if got := strings.Count(buf.String(), "git-rest: flush deadline exceeded"); got != 0 {
 		t.Fatalf("want no cut-off log, got %d in %q", got, buf.String())
 	}
 	subjects := originGitRestSubjects(t, bare, "main", "tasks/x.md")

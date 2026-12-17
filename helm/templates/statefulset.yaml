@@ -68,6 +68,8 @@ spec:
               value: {{ $.Values.pullInterval | quote }}
             - name: PULL_TIMEOUT
               value: {{ default (default "60s" $.Values.pullTimeout) $vault.pullTimeout | quote }}
+            - name: FLUSH_TIMEOUT
+              value: {{ default (default "10m" $.Values.flushTimeout) $vault.flushTimeout | quote }}
             - name: GIT_REMOTE_URL
               value: {{ required (printf "vaults[%s].repoUrl is required" $vault.name) $vault.repoUrl | quote }}
             - name: GIT_SSH_KEY

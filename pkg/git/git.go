@@ -219,6 +219,11 @@ type GitOptions struct {
 	// push can finish at the origin after the caller has given up. Zero uses the
 	// default claimPushTimeout.
 	ClaimPushTimeout libtime.Duration
+	// FlushTimeout bounds the pre-pull flush's own context. The flush runs on a
+	// budget of its own, independent of the pull deadline, so a retry fetch that
+	// outlives the pull budget can still converge. Zero uses the default
+	// defaultFlushTimeout.
+	FlushTimeout libtime.Duration
 }
 
 // GitOption modifies GitOptions.
@@ -248,6 +253,14 @@ func WithClaimPushTimeout(timeout libtime.Duration) GitOption {
 	}
 }
 
+// WithFlushTimeout sets the budget for the pre-pull flush, independent of the
+// pull deadline. Zero uses the default defaultFlushTimeout.
+func WithFlushTimeout(timeout libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.FlushTimeout = timeout
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -271,6 +284,7 @@ func New(
 		pending:               make(map[string]pendingWrite),
 		pullInterval:          gitOptions.ClaimMirrorPullInterval,
 		claimPushTimeout:      gitOptions.ClaimPushTimeout,
+		flushTimeout:          gitOptions.FlushTimeout,
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -296,8 +310,13 @@ type git struct {
 	pending               map[string]pendingWrite
 	pullInterval          libtime.Duration
 	claimPushTimeout      libtime.Duration
-	claimMirrorMu         sync.RWMutex
-	claimMirrorFreshAt    time.Time
+	flushTimeout          libtime.Duration
+	// flushMu guards flushDone. flushDone is non-nil while a background flush is
+	// in flight and is closed when that flush has finished.
+	flushMu            sync.Mutex
+	flushDone          chan struct{}
+	claimMirrorMu      sync.RWMutex
+	claimMirrorFreshAt time.Time
 }
 
 // validatePath rejects empty, absolute, path-traversal, and .git paths.
@@ -2572,16 +2591,94 @@ func lockHeldByProc(ctx context.Context, path string) (bool, bool) {
 	return false, true
 }
 
-// Pull takes the repo mutex, skips a repo with no remote, heals any abandoned
-// entry state (abandoned rebase / detached HEAD), resolves the upstream tracking
-// ref from @{u} — never a hardcoded branch name — and then delegates the sync
-// itself to syncWithUpstream. See syncWithUpstream for the 4-state machine and
-// for the dirty-working-tree rescue that the fast-forward case may trigger.
+// defaultFlushTimeout is the budget for the pre-pull flush when FLUSH_TIMEOUT
+// is not set. It is deliberately independent of the pull budget: the retry
+// fetch after a rejected push can take minutes while the server builds the
+// pack, far longer than pullDeadline/3 allows.
+const defaultFlushTimeout = libtime.Duration(10 * time.Minute)
+
+// flushTimeoutOrDefault returns the configured flush budget, or the default
+// when the field is unset (a git built by struct literal would otherwise get a
+// zero budget).
+func (g *git) flushTimeoutOrDefault() libtime.Duration {
+	if g.flushTimeout <= 0 {
+		return defaultFlushTimeout
+	}
+	return g.flushTimeout
+}
+
+// beginBackgroundFlush starts the pre-pull flush of the pending write set on a
+// context detached from the caller's deadline and bounded by flushTimeout,
+// unless a flush is already in flight; it returns a channel that is closed once
+// the in-flight flush has finished. The flush holds g.mu for its whole run, so
+// no other git operation overlaps it. A flush that is cut by its own deadline
+// logs git-rest: flush deadline exceeded.
+func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
+	g.flushMu.Lock()
+	defer g.flushMu.Unlock()
+	if g.flushDone != nil {
+		return g.flushDone
+	}
+	done := make(chan struct{})
+	g.flushDone = done
+	go func() {
+		defer func() {
+			g.flushMu.Lock()
+			g.flushDone = nil
+			g.flushMu.Unlock()
+			close(done)
+		}()
+		timeout := g.flushTimeoutOrDefault().Duration()
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if err := g.flushPendingLocked(flushCtx); err != nil {
+			if errors.Is(flushCtx.Err(), context.DeadlineExceeded) {
+				slog.WarnContext(
+					ctx,
+					"git-rest: flush deadline exceeded",
+					"timeout", timeout.String(),
+					"error", err,
+				)
+			}
+			slog.WarnContext(ctx, "git-rest: flush pending writes before pull failed", "error", err)
+		}
+	}()
+	return done
+}
+
+// Pull runs the pre-pull flush, then takes the repo mutex, skips a repo with no
+// remote, heals any abandoned entry state (abandoned rebase / detached HEAD),
+// resolves the upstream tracking ref from @{u} — never a hardcoded branch name
+// — and delegates the sync itself to syncWithUpstream. See syncWithUpstream
+// for the 4-state machine and for the dirty-working-tree rescue that the
+// fast-forward case may trigger.
+//
+// The pre-pull flush runs in its own goroutine on a budget of its own
+// (flushTimeout), independent of the pull deadline: on a large repository the
+// retry fetch after a rejected push can take minutes while the server builds
+// the pack, far longer than the pull budget allows. Pull waits for the flush
+// only until its own context expires; a flush still running at the pull
+// deadline keeps running on its budget, and the next pull cycle picks up its
+// result.
 func (g *git) Pull(ctx context.Context) error {
 	start := g.currentDateTimeGetter.Now()
 	defer func() {
 		g.metrics.ObserveGitOperation("pull", time.Since(time.Time(start)).Seconds())
 	}()
+
+	flushDone := g.beginBackgroundFlush(ctx)
+	select {
+	case <-flushDone:
+	case <-ctx.Done():
+		slog.WarnContext(
+			ctx,
+			"git-rest: pull skipped: flush still running at pull deadline",
+			"error", ctx.Err(),
+		)
+		return nil
+	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2591,45 +2688,17 @@ func (g *git) Pull(ctx context.Context) error {
 	// deleted quarantine file down.
 	defer g.refreshQuarantinedBacklog(ctx)
 
-	// Bound the flush to a third of the pull budget so a contended push cannot
-	// consume the whole deadline and starve the merge and the dirty-tree rescue,
-	// which run later in this Pull on the parent context.
 	pullStart := time.Now()
-	pullDeadline, hasPullDeadline := ctx.Deadline()
 	pullDeadlineText := "none"
-	flushDeadlineText := "none"
-	flushCtx := ctx
-	if hasPullDeadline {
+	if pullDeadline, ok := ctx.Deadline(); ok {
 		pullDeadlineText = pullDeadline.Format(time.RFC3339Nano)
-		flushDeadline := pullStart.Add(pullDeadline.Sub(pullStart) / 3)
-		flushDeadlineText = flushDeadline.Format(time.RFC3339Nano)
-		var cancel context.CancelFunc
-		flushCtx, cancel = context.WithDeadline(ctx, flushDeadline)
-		defer cancel()
-	} else {
-		slog.DebugContext(ctx, "git-rest: flush deadline skipped: no pull deadline")
 	}
 	slog.InfoContext(
 		ctx,
 		"git-rest: pull budget pull_start="+pullStart.Format(time.RFC3339Nano)+
 			" pull_deadline="+pullDeadlineText+
-			" flush_deadline="+flushDeadlineText,
+			" flush_timeout="+g.flushTimeoutOrDefault().String(),
 	)
-
-	// Flush pending writes before resolving upstream or merging, so a pull never
-	// merges against a tree this process dirtied. The flush runs on flushCtx, so
-	// a contended push cannot consume the budget the merge and rescue need.
-	if err := g.flushPendingLocked(flushCtx); err != nil {
-		// Only the FLUSH's own deadline counts as a cut-off. flushCtx inherits the
-		// parent's DeadlineExceeded, so testing flushCtx.Err() alone would also
-		// mislabel a pull-budget expiry as a flush cut-off. ctx.Err() == nil proves
-		// the parent was still alive when the child expired.
-		if hasPullDeadline && ctx.Err() == nil &&
-			errors.Is(flushCtx.Err(), context.DeadlineExceeded) {
-			slog.WarnContext(ctx, "git-rest: flush deadline exceeded before pull", "error", err)
-		}
-		slog.WarnContext(ctx, "git-rest: flush pending writes before pull failed", "error", err)
-	}
 
 	if !g.hasRemote(ctx) {
 		slog.DebugContext(ctx, "git pull skipped: no remote configured")

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: run the pre-pull flush in its own goroutine on its own FLUSH_TIMEOUT budget (default 10m), independent of the pull deadline, so a retry fetch that outlives the pull budget still converges; a pull whose context expires while the flush runs returns and the next cycle picks up the result. Adds the flushTimeout chart value.
+
 ## v0.49.1
 
 - fix: run the claim-ref push on a bounded context detached from the caller's request context, so a caller timeout no longer kills an in-flight push

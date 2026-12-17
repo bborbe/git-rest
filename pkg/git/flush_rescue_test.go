@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	libtime "github.com/bborbe/time"
+
 	"github.com/bborbe/git-rest/pkg/git"
 )
 
@@ -30,11 +32,11 @@ const rescueFixtureBase = "---\nid: x\n---\n\nalpha\nbravo\ncharlie\ndelta\necho
 // budget, and the fixture would stop exercising the defect.
 func setupFlushRescueFixture(t *testing.T) (git.Git, string, string) {
 	t.Helper()
-	client, work, bare := newCoalesceFixture(t, git.CoalesceConfig{
+	client, work, bare := newCoalesceFixtureWithOptions(t, git.CoalesceConfig{
 		Enabled:  true,
 		Delay:    time.Hour,
 		MaxDelay: time.Hour,
-	})
+	}, git.WithFlushTimeout(libtime.Duration(1*time.Second)))
 	ctx := context.Background()
 
 	remote := filepath.Join(t.TempDir(), "remote")
@@ -143,12 +145,11 @@ func TestFlushRescueLandsAfterFlushDeadline(t *testing.T) {
 		t.Fatalf("want clean work tree, got %q, logs:\n%s", status, buf.String())
 	}
 
-	// Assertion 5 — the flush was cut by its own deadline. The trailing
-	// "before pull" distinguishes this from the SIGTERM shutdown path, which
-	// logs the prefix "git-rest: flush deadline exceeded".
+	// Assertion 5 — the flush was cut by its own deadline (the fixture sets a
+	// 1 s flush timeout, far below the 10 s pull budget).
 	if got := strings.Count(
 		buf.String(),
-		"git-rest: flush deadline exceeded before pull",
+		"git-rest: flush deadline exceeded",
 	); got < 1 {
 		t.Fatalf("want flush cut-off log, got %d, logs:\n%s", got, buf.String())
 	}

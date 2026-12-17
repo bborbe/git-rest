@@ -46,6 +46,7 @@ type application struct {
 	Repo                  string            `required:"true"  arg:"repo"                     env:"REPO"                     usage:"path to git repository on disk"`
 	PullInterval          libtime.Duration  `required:"false" arg:"pull-interval"            env:"PULL_INTERVAL"            usage:"git pull interval"                                                                                                                                                                                                      default:"30s"`
 	PullTimeout           libtime.Duration  `required:"false" arg:"pull-timeout"             env:"PULL_TIMEOUT"             usage:"per-pull timeout; subprocess is aborted if it exceeds this duration (0 = no timeout)"                                                                                                                                   default:"60s"`
+	FlushTimeout          libtime.Duration  `required:"false" arg:"flush-timeout"            env:"FLUSH_TIMEOUT"            usage:"budget for the pre-pull flush, independent of the pull timeout; the retry fetch after a rejected push can take minutes (0 = default 10m)"                                                                               default:"10m"`
 	GCInterval            libtime.Duration  `required:"false" arg:"gc-interval"              env:"GC_INTERVAL"              usage:"how often git-rest runs git gc; git's own auto-maintenance is disabled, so this is the only gc. 0 disables it."                                                                                                         default:"24h"`
 	BuildGitVersion       string            `required:"false" arg:"build-git-version"        env:"BUILD_GIT_VERSION"        usage:"Build Git version"                                                                                                                                                                                                      default:"dev"`
 	BuildGitCommit        string            `required:"false" arg:"build-git-commit"         env:"BUILD_GIT_COMMIT"         usage:"Build Git commit hash"                                                                                                                                                                                                  default:"none"`
@@ -626,6 +627,7 @@ func (a *application) createGitClient(ctx context.Context) (git.Git, error) {
 		a.selectResolver(m),
 		git.WithCoalesce(a.coalesceConfig()),
 		git.WithClaimMirrorPullInterval(a.PullInterval),
+		git.WithFlushTimeout(a.FlushTimeout),
 	)
 	if err := gitClient.ConfigureClaimMirror(ctx); err != nil {
 		slog.WarnContext(
