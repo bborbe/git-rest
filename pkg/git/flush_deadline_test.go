@@ -270,7 +270,9 @@ func TestFlushPendingRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	defer flushCancel()
 	started := time.Now()
 	if err := client.FlushPending(flushCtx); err == nil {
-		t.Fatal("want FlushPending to fail at its deadline while the background flush holds the mutex")
+		t.Fatal(
+			"want FlushPending to fail at its deadline while the background flush holds the mutex",
+		)
 	}
 	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
 		t.Fatalf("FlushPending blocked for %v past its 200ms deadline", elapsed)

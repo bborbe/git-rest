@@ -1,5 +1,12 @@
 ---
-status: draft
+status: completed
+summary: Serialized local claim-mirror ref updates on the repository mutex, updated stale doc comments, added regression tests, and recorded the fix in CHANGELOG.md
+execution_id: git-rest-claim-mirror-fetch-race-exec-115-serialize-claim-mirror-ref-updates
+dark-factory-version: v0.201.4
+created: "2026-12-21T13:58:24Z"
+queued: "2026-12-21T13:58:24Z"
+started: "2026-12-21T17:01:31Z"
+completed: "2026-12-21T17:06:11Z"
 ---
 
 # Serialize local claim-mirror ref updates on the repository mutex
