@@ -264,6 +264,17 @@ func claimMirrorRef(key string) string {
 // origin write. A failure is logged and swallowed: the origin is authoritative
 // and the next pull heals the mirror.
 func (g *git) updateClaimMirrorRef(ctx context.Context, key, sha string) {
+	if err := g.lockWithContext(ctx); err != nil {
+		slog.WarnContext(
+			ctx,
+			"git-rest: updating the local claim mirror after a write failed",
+			"key", key,
+			"sha", sha,
+			"error", err,
+		)
+		return
+	}
+	defer g.mu.Unlock()
 	if err := g.runCmd(ctx, g.repoPath, "update-ref", claimMirrorRef(key), sha); err != nil {
 		slog.WarnContext(
 			ctx,
@@ -278,6 +289,16 @@ func (g *git) updateClaimMirrorRef(ctx context.Context, key, sha string) {
 // removeClaimMirrorRef deletes the local mirror ref after a successful origin
 // delete. A failure is logged and swallowed.
 func (g *git) removeClaimMirrorRef(ctx context.Context, key string) {
+	if err := g.lockWithContext(ctx); err != nil {
+		slog.WarnContext(
+			ctx,
+			"git-rest: removing the local claim mirror ref after a delete failed",
+			"key", key,
+			"error", err,
+		)
+		return
+	}
+	defer g.mu.Unlock()
 	if err := g.runCmd(ctx, g.repoPath, "update-ref", "-d", claimMirrorRef(key)); err != nil {
 		slog.WarnContext(
 			ctx,

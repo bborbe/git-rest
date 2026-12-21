@@ -513,9 +513,11 @@ type claimCommitMessage struct {
 // PutClaimRef creates or renews refs/<key> with the origin's compare-and-swap.
 // It returns the new commit sha. A lease mismatch returns ErrRefConflict.
 //
-// It does not take g.mu: the operation touches the origin and the object
-// database only, and the origin's compare-and-swap is the only correctness
-// mechanism.
+// The origin push and commit-tree run without g.mu: the origin's
+// compare-and-swap is the only correctness mechanism. The local claim-mirror
+// ref update (updateClaimMirrorRef) serializes on g.mu so it cannot race
+// Pull's git fetch updating the same refs/claim-mirror/* refs, and the call
+// may wait for the repository lock until its context (opCtx) ends.
 func (g *git) PutClaimRef(
 	ctx context.Context,
 	key string,
@@ -571,8 +573,11 @@ func (g *git) PutClaimRef(
 // DeleteClaimRef deletes refs/<key> with the origin's compare-and-swap.
 // A lease mismatch or an absent ref returns ErrRefConflict.
 //
-// It does not take g.mu: the operation only pushes to the origin, and the
-// origin's compare-and-swap is the only correctness mechanism.
+// The origin push runs without g.mu: the origin's compare-and-swap is the
+// only correctness mechanism. The local claim-mirror ref removal
+// (removeClaimMirrorRef) serializes on g.mu so it cannot race Pull's git fetch
+// updating the same refs/claim-mirror/* refs, and the call may wait for the
+// repository lock until its context (opCtx) ends.
 func (g *git) DeleteClaimRef(ctx context.Context, key string, expectedSHA string) error {
 	if err := ValidateClaimKey(ctx, key); err != nil {
 		return err
