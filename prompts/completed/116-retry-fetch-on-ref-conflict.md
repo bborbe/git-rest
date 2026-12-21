@@ -1,5 +1,12 @@
 ---
-status: draft
+status: completed
+summary: Added ref-transaction conflict classifier and bounded 3-attempt retry around the pull fetch, with internal unit tests and an Unreleased changelog entry
+execution_id: git-rest-fetch-conflict-retry-exec-116-retry-fetch-on-ref-conflict
+dark-factory-version: v0.201.4
+created: "2026-12-21T21:26:05Z"
+queued: "2026-12-21T21:26:05Z"
+started: "2026-12-21T21:29:29Z"
+completed: "2026-12-21T21:35:13Z"
 ---
 
 # Retry the pull fetch when the ref transaction conflicts
