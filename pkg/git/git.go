@@ -1471,12 +1471,52 @@ func (g *git) ListFiles(ctx context.Context, pattern string) ([]string, error) {
 	return result, nil
 }
 
+// fetchRefConflictAttempts is the total number of attempts (including the
+// first) for a fetch rejected by git's ref-transaction conflict check.
+const fetchRefConflictAttempts = 3
+
+// isFetchRefTransactionConflict reports whether err is git's ref-transaction
+// rejection caused by a local ref changing while the fetch was downloading.
+func isFetchRefTransactionConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "failed: incorrect old value provided")
+}
+
+// fetchWithRefConflictRetry runs attempt, retrying immediately (bounded by
+// fetchRefConflictAttempts) only when it fails with a ref-transaction conflict.
+func fetchWithRefConflictRetry(ctx context.Context, attempt func() error) error {
+	var err error
+	for n := 1; n <= fetchRefConflictAttempts; n++ {
+		err = attempt()
+		if err == nil {
+			return nil
+		}
+		if !isFetchRefTransactionConflict(err) {
+			return err
+		}
+		if n == fetchRefConflictAttempts {
+			return err
+		}
+		slog.WarnContext(
+			ctx,
+			"git-rest: fetch ref transaction conflict; retrying",
+			"attempt", n,
+			"error", err,
+		)
+	}
+	return err
+}
+
 // pullFetchSHAs fetches from remote and returns the three SHAs needed for state detection.
 func (g *git) pullFetchSHAs(
 	ctx context.Context,
 	upstream string,
 ) (localSHA, remoteSHA, baseSHA string, err error) {
-	if fetchErr := g.runCmd(ctx, g.repoPath, "fetch"); fetchErr != nil {
+	if fetchErr := fetchWithRefConflictRetry(ctx, func() error {
+		return g.runCmd(ctx, g.repoPath, "fetch")
+	}); fetchErr != nil {
 		g.metrics.IncGitOperationError("fetch")
 		return "", "", "", errors.Wrap(ctx, fetchErr, "fetch failed")
 	}
