@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.49.4
 
 - fix: retry the pull fetch up to 3 times when git rejects the ref transaction with `incorrect old value provided`, so a concurrent `refs/claim-mirror/*` write during the fetch download no longer fails the pull
 
