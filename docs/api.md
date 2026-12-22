@@ -123,6 +123,10 @@ On a `500` the caller may retry on its own schedule, but must first list the ref
 to learn the true state. git-rest itself never retries a push. A claim-ref write
 runs on a bounded context detached from the caller's request context (default
 budget 120 s), so a caller that gives up does not cancel a push already in flight.
+Identical concurrent writes — the same ref, expected sha and claim metadata —
+share one origin push: the first performs it and the others wait for its
+result, so a client retrying an identical write while it is still in flight
+does not start a second push.
 
 Every claim-ref request is counted in
 `git_rest_ref_requests_total{op,result}`, with `op` in `get`, `put`, `delete`

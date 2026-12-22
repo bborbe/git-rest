@@ -283,6 +283,7 @@ func New(
 		resolver:              resolver,
 		coalesce:              gitOptions.Coalesce,
 		pending:               make(map[string]pendingWrite),
+		claimPushes:           make(map[claimPushIdentity]*claimPushCall),
 		pullInterval:          gitOptions.ClaimMirrorPullInterval,
 		claimPushTimeout:      gitOptions.ClaimPushTimeout,
 		flushTimeout:          gitOptions.FlushTimeout,
@@ -318,6 +319,11 @@ type git struct {
 	flushDone          chan struct{}
 	claimMirrorMu      sync.RWMutex
 	claimMirrorFreshAt time.Time
+	// claimPushesMu guards claimPushes, the in-flight claim-ref writes keyed by
+	// the request fields that define their outcome, so identical concurrent
+	// writes share one origin push instead of each starting one.
+	claimPushesMu sync.Mutex
+	claimPushes   map[claimPushIdentity]*claimPushCall
 }
 
 // validatePath rejects empty, absolute, path-traversal, and .git paths.

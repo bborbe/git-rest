@@ -510,8 +510,84 @@ type claimCommitMessage struct {
 	Nonce      string `json:"nonce"`
 }
 
+// claimPushIdentity is the set of request fields that define a claim write's
+// outcome: the ref, the expected lease and the claim metadata. The commit nonce
+// is deliberately excluded — two retries of the same write differ only in their
+// nonce and must share one origin push rather than start a second one.
+type claimPushIdentity struct {
+	key         string
+	expectedSHA string
+	cluster     string
+	taskID      string
+	leaseUntil  string
+	spawnedAt   string
+}
+
+// claimPushCall is one in-flight claim-ref write that identical concurrent
+// callers wait on. done is closed after sha and err are set, so a waiter that
+// received from done reads them without further synchronization.
+type claimPushCall struct {
+	done chan struct{}
+	sha  string
+	err  error
+}
+
+// newClaimPushIdentity derives the coalescing key of a claim write from the
+// request fields that define its outcome.
+func newClaimPushIdentity(key string, request ClaimRefRequest) claimPushIdentity {
+	return claimPushIdentity{
+		key:         key,
+		expectedSHA: request.ExpectedSHA,
+		cluster:     request.Cluster,
+		taskID:      request.TaskID,
+		leaseUntil:  request.LeaseUntil,
+		spawnedAt:   request.SpawnedAt,
+	}
+}
+
+// beginClaimPush registers an in-flight claim write under identity. It returns
+// the shared call and true when this caller is the leader that must perform the
+// write, or the existing call and false when an identical write is already in
+// flight and this caller must wait for its result. The map is created lazily so
+// a git built by struct literal (the internal tests do) still works.
+func (g *git) beginClaimPush(identity claimPushIdentity) (*claimPushCall, bool) {
+	g.claimPushesMu.Lock()
+	defer g.claimPushesMu.Unlock()
+	if g.claimPushes == nil {
+		g.claimPushes = make(map[claimPushIdentity]*claimPushCall)
+	}
+	if existing, found := g.claimPushes[identity]; found {
+		return existing, false
+	}
+	call := &claimPushCall{done: make(chan struct{})}
+	g.claimPushes[identity] = call
+	return call, true
+}
+
+// completeClaimPush publishes the leader's result to the waiting callers and
+// removes the call from the in-flight map, so a later identical write starts a
+// fresh push. The result is stored before done is closed.
+func (g *git) completeClaimPush(
+	identity claimPushIdentity,
+	call *claimPushCall,
+	sha string,
+	err error,
+) {
+	g.claimPushesMu.Lock()
+	call.sha = sha
+	call.err = err
+	delete(g.claimPushes, identity)
+	g.claimPushesMu.Unlock()
+	close(call.done)
+}
+
 // PutClaimRef creates or renews refs/<key> with the origin's compare-and-swap.
 // It returns the new commit sha. A lease mismatch returns ErrRefConflict.
+//
+// Concurrent calls for the same write — the same ref, expected sha and claim
+// metadata — share one origin push: the first caller performs it and the others
+// wait for its result, so a client that retries an identical write while it is
+// still in flight cannot spawn a second push.
 //
 // The origin push and commit-tree run without g.mu: the origin's
 // compare-and-swap is the only correctness mechanism. The local claim-mirror
@@ -532,6 +608,31 @@ func (g *git) PutClaimRef(
 	if !g.hasRemote(ctx) {
 		return "", errors.Wrap(ctx, ErrNoRemote, "no origin remote configured")
 	}
+	identity := newClaimPushIdentity(key, request)
+	call, leader := g.beginClaimPush(identity)
+	if !leader {
+		select {
+		case <-call.done:
+			return call.sha, call.err
+		case <-ctx.Done():
+			return "", errors.Wrap(
+				ctx, ctx.Err(), "claim ref push cancelled while waiting for the in-flight push",
+			)
+		}
+	}
+	sha, err := g.putClaimRefOnce(ctx, key, request)
+	g.completeClaimPush(identity, call, sha, err)
+	return sha, err
+}
+
+// putClaimRefOnce performs one claim-ref write: commit-tree, the lease push and
+// the local mirror update. It is the body PutClaimRef shares among identical
+// concurrent callers.
+func (g *git) putClaimRefOnce(
+	ctx context.Context,
+	key string,
+	request ClaimRefRequest,
+) (string, error) {
 	nonce, err := newClaimNonce(ctx)
 	if err != nil {
 		return "", err
