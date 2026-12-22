@@ -1196,3 +1196,179 @@ func TestClaimListNoRemoteObservesNothing(t *testing.T) {
 		t.Fatalf("no-remote guard must not observe ls-remote, got %d", got)
 	}
 }
+
+// installCountingClaimPreReceiveHook installs a pre-receive hook on the bare
+// origin that appends one line per invocation to a counter file, sleeps two
+// seconds and accepts the push. The line count is the number of pushes that
+// reached the origin. The hook is paired with core.hooksPath hooks because a
+// global core.hooksPath would otherwise override $GIT_DIR/hooks.
+func installCountingClaimPreReceiveHook(t *testing.T, bare string) string {
+	t.Helper()
+	counter := filepath.Join(bare, "claim-hook-count.txt")
+	hooksDir := filepath.Join(bare, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	hook := "#!/bin/sh\n" +
+		"echo x >> " + shellQuote(counter) + "\n" +
+		"sleep 2\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatalf("write pre-receive hook: %v", err)
+	}
+	mustGit(t, bare, "config", "core.hooksPath", "hooks")
+	return counter
+}
+
+// waitForNonEmptyFile polls path until it exists and is non-empty, failing the
+// test after five seconds. It is the signal that a push reached the origin.
+func waitForNonEmptyFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("file %s stayed empty after 5s", path)
+}
+
+// countHookInvocations returns the number of lines in the hook counter file.
+func countHookInvocations(t *testing.T, counter string) int {
+	t.Helper()
+	data, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatalf("read hook counter: %v", err)
+	}
+	return len(strings.Fields(string(data)))
+}
+
+// TestClaimPutCoalescesIdenticalConcurrentWrites proves that a second identical
+// claim write arriving while the first is still pushing does not start a second
+// origin push: it waits for the in-flight push and receives its result.
+func TestClaimPutCoalescesIdenticalConcurrentWrites(t *testing.T) {
+	fixture := newClaimFixture(t)
+	counter := installCountingClaimPreReceiveHook(t, fixture.bare)
+	key := "claims/task/t-42"
+	req := git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	}
+
+	type result struct {
+		sha string
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, req)
+		first <- result{sha, err}
+	}()
+	waitForNonEmptyFile(t, counter)
+
+	second := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, req)
+		second <- result{sha, err}
+	}()
+
+	r1 := <-first
+	r2 := <-second
+	if r1.err != nil {
+		t.Fatalf("first PutClaimRef: %v", r1.err)
+	}
+	if r2.err != nil {
+		t.Fatalf("coalesced PutClaimRef: %v", r2.err)
+	}
+	if r1.sha != r2.sha {
+		t.Fatalf("coalesced callers got different shas: %s vs %s", r1.sha, r2.sha)
+	}
+	if got := countHookInvocations(t, counter); got != 1 {
+		t.Fatalf("expected 1 origin push for 2 identical concurrent writes, got %d", got)
+	}
+	if got := originRef(t, fixture.bare, "refs/"+key); got != r1.sha {
+		t.Fatalf("origin ref %s, want %s", got, r1.sha)
+	}
+}
+
+// TestClaimPutDoesNotCoalesceDifferentRequests proves that a write to the same
+// ref with a different lease expectation is not served by the in-flight write's
+// result: it runs its own push and gets its own lease conflict.
+func TestClaimPutDoesNotCoalesceDifferentRequests(t *testing.T) {
+	fixture := newClaimFixture(t)
+	counter := installCountingClaimPreReceiveHook(t, fixture.bare)
+	key := "claims/task/t-42"
+	createReq := git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	}
+
+	type result struct {
+		sha string
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, createReq)
+		first <- result{sha, err}
+	}()
+	waitForNonEmptyFile(t, counter)
+
+	renewReq := createReq
+	renewReq.ExpectedSHA = strings.Repeat("a", 40)
+	renewReq.LeaseUntil = "2026-10-21T12:10:00Z"
+	second := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, renewReq)
+		second <- result{sha, err}
+	}()
+
+	r1 := <-first
+	r2 := <-second
+	if r1.err != nil {
+		t.Fatalf("create PutClaimRef: %v", r1.err)
+	}
+	if !errors.Is(r2.err, git.ErrRefConflict) {
+		t.Fatalf("renew PutClaimRef: expected ErrRefConflict, got %v", r2.err)
+	}
+	if r2.sha == r1.sha {
+		t.Fatalf("renew PutClaimRef received the create's sha %s: requests were coalesced", r1.sha)
+	}
+}
+
+// TestClaimPutDoesNotCoalesceDifferentKeys proves that writes to different refs
+// each perform their own origin push.
+func TestClaimPutDoesNotCoalesceDifferentKeys(t *testing.T) {
+	fixture := newClaimFixture(t)
+	counter := installCountingClaimPreReceiveHook(t, fixture.bare)
+	keys := []string{"claims/task/t-42", "claims/task/t-43"}
+
+	errs := make(chan error, len(keys))
+	for _, key := range keys {
+		key := key
+		go func() {
+			_, err := fixture.clientA.PutClaimRef(context.Background(), key, git.ClaimRefRequest{
+				Cluster:    "c",
+				TaskID:     "t",
+				LeaseUntil: claimLeaseUntil,
+			})
+			errs <- err
+		}()
+	}
+	for range keys {
+		if err := <-errs; err != nil {
+			t.Fatalf("PutClaimRef: %v", err)
+		}
+	}
+	if got := countHookInvocations(t, counter); got != len(keys) {
+		t.Fatalf(
+			"expected %d origin pushes for %d different refs, got %d",
+			len(keys),
+			len(keys),
+			got,
+		)
+	}
+}
