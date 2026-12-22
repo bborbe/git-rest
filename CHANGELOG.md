@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.49.5
 
 - fix: coalesce identical concurrent claim-ref writes so a retry arriving while the first push is still in flight waits for its result instead of starting a second origin push
 
