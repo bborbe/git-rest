@@ -510,16 +510,19 @@ type claimCommitMessage struct {
 	Nonce      string `json:"nonce"`
 }
 
-// claimPushIdentity is the set of request fields that define a claim write's
-// outcome: the ref, the expected lease and the claim metadata. The commit nonce
-// is deliberately excluded — two retries of the same write differ only in their
-// nonce and must share one origin push rather than start a second one.
+// claimPushIdentity is the set of request fields that identify a logical claim
+// write: the ref, the expected lease and the claim metadata. The commit nonce
+// and the lease_until are deliberately excluded — a client that retries a write
+// recomputes lease_until from the clock (measured: agent-task-executor's
+// landed-marker retry sends lease_until = now + retention on every attempt) and
+// draws a fresh nonce, so both differ on every retry of the same write. Two
+// concurrent calls that differ only in those two fields must share one origin
+// push rather than start a second one.
 type claimPushIdentity struct {
 	key         string
 	expectedSHA string
 	cluster     string
 	taskID      string
-	leaseUntil  string
 	spawnedAt   string
 }
 
@@ -533,14 +536,14 @@ type claimPushCall struct {
 }
 
 // newClaimPushIdentity derives the coalescing key of a claim write from the
-// request fields that define its outcome.
+// request fields that identify the write; lease_until is excluded so a retry
+// recomputing it still joins the in-flight push.
 func newClaimPushIdentity(key string, request ClaimRefRequest) claimPushIdentity {
 	return claimPushIdentity{
 		key:         key,
 		expectedSHA: request.ExpectedSHA,
 		cluster:     request.Cluster,
 		taskID:      request.TaskID,
-		leaseUntil:  request.LeaseUntil,
 		spawnedAt:   request.SpawnedAt,
 	}
 }
