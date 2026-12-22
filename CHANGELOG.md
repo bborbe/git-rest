@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.49.6
 
 - fix: key claim-ref write coalescing on ref, expected sha and claim metadata only, so a retry that recomputes `lease_until` (agent-task-executor's landed-marker retry) joins the in-flight push instead of starting a second origin push
 
