@@ -1293,6 +1293,55 @@ func TestClaimPutCoalescesIdenticalConcurrentWrites(t *testing.T) {
 	}
 }
 
+// TestClaimPutCoalescesRetryWithRecomputedLease proves that a retry that
+// recomputes lease_until (the executor's landed-marker retry sets it to
+// now + retention on every attempt) still joins the in-flight push instead of
+// starting a second origin push.
+func TestClaimPutCoalescesRetryWithRecomputedLease(t *testing.T) {
+	fixture := newClaimFixture(t)
+	counter := installCountingClaimPreReceiveHook(t, fixture.bare)
+	key := "claims/task/t-42"
+	firstReq := git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	}
+	retryReq := firstReq
+	retryReq.LeaseUntil = "2026-10-21T12:06:00Z"
+
+	type result struct {
+		sha string
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, firstReq)
+		first <- result{sha, err}
+	}()
+	waitForNonEmptyFile(t, counter)
+
+	second := make(chan result, 1)
+	go func() {
+		sha, err := fixture.clientA.PutClaimRef(context.Background(), key, retryReq)
+		second <- result{sha, err}
+	}()
+
+	r1 := <-first
+	r2 := <-second
+	if r1.err != nil {
+		t.Fatalf("first PutClaimRef: %v", r1.err)
+	}
+	if r2.err != nil {
+		t.Fatalf("retried PutClaimRef: %v", r2.err)
+	}
+	if r1.sha != r2.sha {
+		t.Fatalf("coalesced callers got different shas: %s vs %s", r1.sha, r2.sha)
+	}
+	if got := countHookInvocations(t, counter); got != 1 {
+		t.Fatalf("expected 1 origin push for a write and its lease-recomputed retry, got %d", got)
+	}
+}
+
 // TestClaimPutDoesNotCoalesceDifferentRequests proves that a write to the same
 // ref with a different lease expectation is not served by the in-flight write's
 // result: it runs its own push and gets its own lease conflict.
