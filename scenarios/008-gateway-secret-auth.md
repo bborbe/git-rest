@@ -19,7 +19,7 @@ SECRET=test-secret-$(date +%s)
 ```
 
 ```bash
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR" \
   --listen :$PORT \
   --pull-interval 60s \

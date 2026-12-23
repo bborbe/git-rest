@@ -18,7 +18,7 @@ BASE=http://localhost:$PORT
 ```
 
 ```bash
-cd ~/Documents/workspaces/git-rest && go run main.go --repo "$WORK_DIR" --listen :$PORT --pull-interval 60s -logtostderr &
+cd $HOME/code/git-rest && go run main.go --repo "$WORK_DIR" --listen :$PORT --pull-interval 60s -logtostderr &
 SERVER_PID=$!
 sleep 2
 ```

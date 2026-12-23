@@ -20,7 +20,7 @@ WORK_DIR=$(mktemp -d)/repo
 ### Start with non-existent repo path (auto-init)
 
 ```bash
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR" \
   --listen :$PORT \
   --pull-interval 5s \
@@ -74,7 +74,7 @@ sleep 3
 ```bash
 kill $SERVER_PID 2>/dev/null
 sleep 1
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR" \
   --listen :$PORT \
   --pull-interval 60s \
@@ -93,7 +93,7 @@ sleep 2
 kill $SERVER_PID 2>/dev/null
 sleep 1
 FILE_PATH=$(mktemp)
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$FILE_PATH" \
   --listen :$PORT \
   -logtostderr 2>&1 | head -5 &
@@ -110,7 +110,7 @@ sleep 2
 kill $FAIL_PID 2>/dev/null
 sleep 1
 DEEP_DIR=$(mktemp -d)/a/b/c/repo
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$DEEP_DIR" \
   --listen :$PORT \
   -logtostderr &
