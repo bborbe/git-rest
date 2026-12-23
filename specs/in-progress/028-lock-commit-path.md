@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved: "2026-12-23T16:38:02Z"
+branch: dark-factory/lock-commit-path
 ---
 
 ## Summary
