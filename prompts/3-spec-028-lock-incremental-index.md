@@ -72,7 +72,7 @@ type lockIndexDeps struct {
 Production wiring:
 
 - `readFile` = `showFileAt` (from prompt 1; `ErrNotFound` means the file is absent at `head`).
-- `listFolder` = `listLiveFolderFiles` (direct `*.md` children of `folder` at `head` via `git ls-tree --name-only <head>:<folder>`, root tree `<head>` when `folder` is `"."`).
+- `listFolder` = `listLiveFolderFiles` (direct `*.md` children of `folder` at `head` via `git ls-tree --name-only <head>:<folder>`, root tree `<head>` when `folder` is `"."`; it MUST return repo-relative paths — `path.Join(folder, name)` when `folder != "."`, `name` when `folder == "."` — because the index keys, `showFileAt`'s `<head>:<path>` argument and `changedPaths`'s `git diff` output are all repo-relative. `git ls-tree --name-only` emits bare names; join them in `listLiveFolderFiles` or in the deps wrapper).
 - `changedPaths` = `git diff --name-only --no-renames -z <from> <to>` (run via `runCmdOutput`, split on NUL bytes, drop empty entries; `-z` avoids path quoting for non-ASCII names and `--no-renames` lists both sides of a move so a file moved out of the folder is seen).
 - `headUsable` = old head is a commit in the object store (`git cat-file -e <oldHead>^{commit}`) AND `git merge-base --is-ancestor <oldHead> <newHead>` exits 0. Any failure or unknown old head returns false.
 
@@ -86,13 +86,13 @@ Production wiring:
 - `!deps.headUsable(ctx, entry.head, fetchedHead)` (old head unknown to the repo, or not an ancestor of the fetched head — history rewritten / force-push / fresh clone) → **full read**.
 - Otherwise → **incremental**.
 
-2.3 Full read: `paths, err := deps.listFolder(ctx, fetchedHead, folder)`; read every path with `deps.readFile(ctx, fetchedHead, path)`; for each, parse lock fields with `parseLockFields` (a file with no frontmatter yields empty `LockFields`); build a fresh `newLocks` map holding only paths whose `LockFields` is non-empty (only files carrying lock fields are stored — the memory bound of the spec). Only after every path is read without error, replace the folder entry's map and set `entry.head = fetchedHead` (on any error, keep the previous map and head untouched). Log one INFO line: `slog.InfoContext(ctx, "git-rest: lock index rebuilt", "folder", folder, "files", len(paths), "head", fetchedHead)`.
+2.3 Full read: `paths, err := deps.listFolder(ctx, fetchedHead, folder)` (repo-relative paths, e.g. `25 Tasks/task.md`); read every path with `deps.readFile(ctx, fetchedHead, path)` (`ErrNotFound` is treated as an absent file and skipped); for each present file, parse lock fields with `parseLockFields` (a file with no frontmatter yields empty `LockFields`); build a fresh `newLocks` map holding only paths whose `LockFields` is non-empty (only files carrying lock fields are stored — the memory bound of the spec). Only after every path is read without error, replace the folder entry's map and set `entry.head = fetchedHead` (on any error, keep the previous map and head untouched). Log one INFO line: `slog.InfoContext(ctx, "git-rest: lock index rebuilt", "folder", folder, "files", len(paths), "head", fetchedHead)`.
 
 2.4 Incremental: `changed, err := deps.changedPaths(ctx, entry.head, fetchedHead)`; keep only paths that are direct `*.md` children of `folder` (`filepath.Dir(p) == folder` and `strings.HasSuffix(p, ".md")`; for a root folder `folder == "."` accept paths with no slash). For each kept path: `deps.readFile(ctx, fetchedHead, path)`; `ErrNotFound` → delete from `entry.locks`; otherwise parse and, when `fields` is non-empty, set `entry.locks[path] = fields`, or delete the entry when `fields` is empty. Apply the map changes only after all kept paths are read without error, then set `entry.head = fetchedHead`. Files changed outside the folder are never read.
 
 2.5 Any git/read error other than `ErrNotFound` returns a wrapped error (caller maps it to `ErrLockUnavailable` / 503). Do not update `entry.head` on error.
 
-2.6 Index-maintenance reads per check are ≤ the number of files changed between the two heads: a full read reads the live folder; an incremental check reads only the changed direct `*.md` children. The requested task file is read separately by `TakeLock` once (allowed in addition by AC11).
+2.6 For an incremental check, index-maintenance reads are ≤ the number of files changed between the two heads; a full read (first check or unusable old head) reads the live folder. The requested task file is read separately by `TakeLock` once (allowed in addition by AC11).
 
 ## 3. Wire into `TakeLock` (`pkg/git/locks.go`)
 
@@ -111,32 +111,53 @@ Production wiring:
 4.1 Add a thin exported test handle so external (`package git_test`) tests can drive the index with a counting `readFile` while using the production git-backed functions:
 
 ```go
+// LockIndexTestHandle drives a *lockIndex from external tests with a counting
+// readFile and the production git-backed deps. Test builds only.
 type LockIndexTestHandle struct { /* wraps *lockIndex + deps + read count */ }
 
 // NewLockIndexTestHandle builds an index wired to the production git-backed
 // deps for repoPath, wrapping readFile to increment reads on each call.
 func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle
 
+// Check runs one index check for folder at fetchedHead.
 func (h *LockIndexTestHandle) Check(ctx context.Context, fetchedHead, folder string) (map[string]LockFields, error)
+
+// FullReads returns how many full reads the handle has performed.
 func (h *LockIndexTestHandle) FullReads() int
+
+// SetFolderHeadForTest overwrites the folder entry's checked head (creating the
+// entry when absent) so tests can exercise the unknown-head rebuild branch.
+func (h *LockIndexTestHandle) SetFolderHeadForTest(folder, head string)
+
+// FolderEntryForTest returns the folder's checked head and stored lock map.
+func (h *LockIndexTestHandle) FolderEntryForTest(folder string) (head string, locks map[string]LockFields)
+
+// SetDepsForTest replaces the handle's deps (nil entries keep the production
+// wiring) so tests can inject read/list/diff failures.
+func (h *LockIndexTestHandle) SetDepsForTest(
+	readFile func(ctx context.Context, head, path string) ([]byte, error),
+	listFolder func(ctx context.Context, head, folder string) ([]string, error),
+	changedPaths func(ctx context.Context, from, to string) ([]string, error),
+	headUsable func(ctx context.Context, oldHead, newHead string) bool,
+)
 ```
 
 The handle is test-only (export_test.go) and must not leak into production code.
 
 ## 5. Tests (`pkg/git/lock_index_test.go`, package `git_test`, plain `testing`, tests named `TestLockIndex...`)
 
-5.1 Fixture helper (shared with prompt 7, so name it `newLargeLiveFolderFixture(t *testing.T) (repoPath string, baseHead string, folder string)`): build a real repository with one folder `25 Tasks` holding exactly 40,496 small `*.md` files (each with frontmatter and a distinct name; at least one carrying a live lock field and at least one without) in one commit on `main`. Use `git fast-import` (or an equivalent bulk writer) so the fixture builds in seconds rather than tens of seconds, and build it without checking out the folder (a bare repo, or a repo whose working tree never materializes the 40,496 files — the index only needs `git show`/`ls-tree`/`diff`/`cat-file`/`merge-base`); the second commit in 5.2 is created with `git fast-import`/`commit-tree`/temp-index, not working-tree edits. Configure `user.name`/`user.email`.
+5.1 Fixture helper (shared with prompt 7, so name it `newLargeLiveFolderFixture(t *testing.T) (repoPath string, baseHead string, folder string)`): build a real repository with one folder `25 Tasks` holding exactly 40,496 small `*.md` files (each with frontmatter and a distinct name; at least two carrying a live lock field (one changed and one cleared in 5.2), at least one without lock fields, and at least one with no frontmatter) in one commit on `main`. Use `git fast-import` (or an equivalent bulk writer) so the fixture builds in seconds rather than tens of seconds, and build it without checking out the folder (a bare repo, or a repo whose working tree never materializes the 40,496 files — the index only needs `git show`/`ls-tree`/`diff`/`cat-file`/`merge-base`); the second commit in 5.2 is created with `git fast-import`/`commit-tree`/temp-index, not working-tree edits. Configure `user.name`/`user.email`.
 
 5.2 `TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged`:
 - First `Check(ctx, baseHead, "25 Tasks")`: full read, `reads` equals 40,496 (plus none for the folder listing — the listing is not a file read), `FullReads() == 1`; duration measured and logged with `t.Logf("lock index check: files_read=%d duration=%s", reads, duration)`.
 - Create a second commit changing exactly 3 files in the folder (one adds a lock, one changes a lock, one removes a lock fields) and deleting 1 file; `Check(ctx, newHead, "25 Tasks")`: reads increase by at most 4 (the changed files) — never 40,496; the index reflects the new lock, the changed lock and the removed entry; `FullReads()` is still 1; log files read and duration with `t.Logf`.
 - Assert reads per incremental check ≤ files changed between the two heads (plus at most one for the requested file, which this direct check does not read).
 
-5.3 `TestLockIndexOldHeadGoneRebuilds`: after a check, pass a `fetchedHead` whose history does not contain the old checked head (e.g. an orphan commit, or rewrite the branch) → `Check` does a full read (`FullReads()` increases, reads equal the folder size) and the index matches the new head. Also cover the unknown-head branch: set the entry's head to an unknown SHA (via the test handle) so `git cat-file -e` fails → the next check does a full read.
+5.3 `TestLockIndexOldHeadGoneRebuilds` (small fixture, not `newLargeLiveFolderFixture`): after a check, pass a `fetchedHead` whose history does not contain the old checked head (e.g. an orphan commit, or rewrite the branch) → `Check` does a full read (`FullReads()` increases, reads equal the folder size) and the index matches the new head. Also cover the unknown-head branch: set the entry's head to an unknown SHA (via the test handle) so `git cat-file -e` fails → the next check does a full read.
 
-5.4 `TestLockIndexSeesLockPushedByAnotherInstance`: two clones of one bare remote, client A and client B built with `WithLockEnabled(true)`; A takes a lock; B's next `TakeLock` for a different task file with a colliding `lock_keys` sees the lock and returns `&LockHeldError` (or its `ErrLockHeld`-wrapping error) — proving the next check observes the other instance's pushed lock.
+5.4 `TestLockIndexSeesLockPushedByAnotherInstance`: two clones of one bare remote, client A and client B built with `WithLockEnabled(true)`; prime B's index with a check at the base head (e.g. B's handle `Check(ctx, baseHead, folder)`), then A takes a lock and pushes; B's next `TakeLock` for a different task file with a colliding `lock_keys` sees the lock and returns `&LockHeldError` — proving the next incremental check observes the other instance's pushed lock.
 
-5.5 `TestLockIndexReadErrorLeavesHeadUnchanged`: inject a failing `readFile`/`changedPaths`/`headUsable` via the test handle (or a corrupt object) and assert `Check` returns a wrapped error and leaves the folder entry's head and map unchanged; a `parseLockFields` error during a full or incremental read returns a wrapped error and does not update `entry.head`.
+5.5 `TestLockIndexReadErrorLeavesHeadUnchanged`: inject a failing `readFile`, `listFolder` or `changedPaths` via `SetDepsForTest` (or a corrupt object) and assert `Check` returns a wrapped error and leaves `FolderEntryForTest(folder)` head and map unchanged; a `parseLockFields` error during a full or incremental read returns a wrapped error and does not update `entry.head`. (`headUsable` returns a bool, so it has no error path — a false result is the full-read branch already covered by 5.3.)
 
 5.6 `TestLockIndexIgnoresOtherFolders`: a live lock in folder `25 Tasks` does not block a take in folder `26 Other`; a live lock in `25 Tasks` blocks a key-colliding take in the same folder.
 
@@ -151,6 +172,8 @@ The handle is test-only (export_test.go) and must not leak into production code.
 - A lock pushed by another instance is seen at the next check.
 - Existing `/api/v1/files/*` and `/api/v1/refs/*` behaviour is unchanged; no new runtime dependency.
 - Errors are wrapped with `github.com/bborbe/errors`; logging uses `log/slog`; timestamps come from the injected `libtime` getter.
+- Do NOT edit `docs/`, `README.md` or `CHANGELOG.md` — the `## Unreleased` entry and doc tables are owned by prompt 6.
+- Keep test and production functions within the linter budgets (`funlen` 80 lines / 50 statements, `gocognit` 20) by extracting helpers.
 - Do NOT commit — dark-factory handles git.
 - Existing tests must still pass; `make precommit` exits 0.
 </constraints>
@@ -160,8 +183,8 @@ Run from the repository root inside the container:
 
 ```
 GOFLAGS=-buildvcs=false go build ./...
-GOFLAGS=-buildvcs=false go test ./pkg/git -count=1 -v -run 'TestLockIndex'
-GOFLAGS=-buildvcs=false go test ./pkg/git -count=1 -ginkgo.focus 'Lock'
+GOFLAGS=-buildvcs=false go test ./pkg/git -count=1 -v -timeout 30m -run 'TestLockIndex'
+GOFLAGS=-buildvcs=false go test ./pkg/git -count=1 -timeout 30m -run 'TestSuite' -ginkgo.focus 'Lock'
 make precommit
 ```
 
