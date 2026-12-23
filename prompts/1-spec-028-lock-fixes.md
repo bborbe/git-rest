@@ -67,18 +67,20 @@ Coding guides (in-container paths):
 
 ## 2. Mutex-free ReadLock (`pkg/git/locks.go`)
 
-2.1 `ReadLock` must not call `g.lockWithContext`, `g.mu.Lock`, `g.lockWithContextContended` or any other repository-mutex acquisition. It fetches the served branch into its own ref and reads at that commit:
+2.1 `ReadLock` must not call `g.lockWithContext`, `g.mu.Lock`, `g.lockWithContextContended` or any other repository-mutex acquisition, and must not serialize reads against each other. It fetches the served branch into a ref unique to this call and reads at that commit:
 
-- `git fetch --no-write-fetch-head origin +<served-branch>:refs/git-rest/lock-read` (the `+` force-updates the private ref after a force-push; run via `runCmdOutput` on `context.WithTimeout(ctx, g.lockFetchTimeoutOrDefault().Duration())`); a fetch error logs `slog.WarnContext(ctx, "git-rest: lock fetch failed", "branch", branch, "error", err.Error())` and wraps `ErrLockUnavailable` (503).
-- `head` = `git rev-parse refs/git-rest/lock-read` (a rev-parse failure wraps `ErrLockUnavailable`); call `g.recordRemoteHead(head)` after the fetch succeeds so `lastKnownRemoteHead` advances (spec Assumption "Last fetched remote head" and the existing `TestLockLastKnownRemoteHeadFollowsFetchAndPush` assert this — do NOT keep the old `fetchServedBranch` call, which writes `refs/remotes/origin/*`); content = `git show <head>:<path>` using the rev-parse'd `head` SHA (not the ref name), with `lockReadMu` held across the fetch, rev-parse and show so `head_sha` and the content always come from the same commit; absent → `ErrNotFound` (404); other show failure wraps `ErrLockUnavailable`.
-- It does not write `refs/remotes/origin/*`, `FETCH_HEAD`, the working tree or the local branch. A lock pushed by another clone is visible at the next read (the fetch updates `refs/git-rest/lock-read`).
-- A dedicated `lockReadMu` (separate from the repository mutex) serializes the own-ref fetch within the instance so two concurrent reads do not race on the same ref; it is never held by a push, pull or flush.
+- Pick a per-call id (`<id>`, e.g. 16 random hex chars from `crypto/rand`, or pid + an atomic counter) and use the ref `refs/git-rest/lock-read/<id>`: `git fetch --no-write-fetch-head origin +<served-branch>:refs/git-rest/lock-read/<id>` (the `+` force-updates the private ref after a force-push; run via `runCmdOutput` on `context.WithTimeout(ctx, g.lockFetchTimeoutOrDefault().Duration())`); a fetch error logs `slog.WarnContext(ctx, "git-rest: lock fetch failed", "branch", branch, "error", err.Error())` and wraps `ErrLockUnavailable` (503). Parallel reads use different refs, so none fails with `cannot lock ref`.
+- `head` = `git rev-parse refs/git-rest/lock-read/<id>` (a rev-parse failure wraps `ErrLockUnavailable`); call `g.recordRemoteHead(head)` after the fetch succeeds so `lastKnownRemoteHead` advances (spec Assumption "Last fetched remote head" and the existing `TestLockLastKnownRemoteHeadFollowsFetchAndPush` assert this — do NOT keep the old `fetchServedBranch` call, which writes `refs/remotes/origin/*`); content = `git show <head>:<path>` using the rev-parse'd `head` SHA (not the ref name) — the ref is private to this call, so no mutex is needed and `head_sha` and the content always come from the same commit; absent → `ErrNotFound` (404); other show failure wraps `ErrLockUnavailable`.
+- It does not write `refs/remotes/origin/*`, `FETCH_HEAD`, `refs/heads/*`, the working tree or the local branch. A lock pushed by another clone is visible at the next read.
+- After `show` returns (success or failure) delete the ref: `git update-ref -d refs/git-rest/lock-read/<id>` (via `runCmdOutput`, best effort — a failed delete logs `slog.WarnContext` and never changes the response). A killed process may leave a `refs/git-rest/lock-read/<id>` ref behind; it is never read by another request and is harmless.
+- No `lockReadMu` and no other read mutex: each call has its own ref, so parallel reads run independently.
 - Response fields are those in §4.2 (`head_sha` = the fetched commit).
 
 2.2 Tests (`pkg/git/locks_test.go`):
 
-- `TestLockReadAnswersWhileRepositoryMutexHeld`: hold the repository mutex by starting a slow operation — a synchronous `WriteFile` whose push is slowed by a pre-receive hook sleeping 30 s (reuse `installClaimPreReceiveHook(t, bare, 30)` from `claim_refs_test.go`; wait for the hook marker file to appear so the mutex is known to be held). `installClaimPreReceiveHook` sleeps on every push, so disable the hook for the second push before pushing — `mustGit(t, bare, "config", "core.hooksPath", "")` (or install a hook that sleeps only when the marker did not already exist) — then push a lock commit from a second clone to the remote, and immediately call `ReadLock` while the first push is still sleeping; assert it returns within 10 s and sees the lock the other clone pushed (`LockID` equals the pushed id); also assert the read wrote no shared ref: `refs/remotes/origin/<branch>`, `refs/heads/<branch>` and `FETCH_HEAD` are unchanged (or absent) and `refs/git-rest/lock-read` equals the returned `head_sha`. Clean up by cancelling the slow operation's context (the process-group kill ends the hook).
+- `TestLockReadAnswersWhileRepositoryMutexHeld`: hold the repository mutex by starting a slow operation — a synchronous `WriteFile` whose push is slowed by a pre-receive hook sleeping 30 s (reuse `installClaimPreReceiveHook(t, bare, 30)` from `claim_refs_test.go`; wait for the hook marker file to appear so the mutex is known to be held). `installClaimPreReceiveHook` sleeps on every push, so disable the hook for the second push before pushing — `mustGit(t, bare, "config", "core.hooksPath", "")` (or install a hook that sleeps only when the marker did not already exist) — then push a lock commit from a second clone to the remote, and immediately call `ReadLock` while the first push is still sleeping; assert it returns within 10 s and sees the lock the other clone pushed (`LockID` equals the pushed id); also assert the read wrote no shared ref: `refs/remotes/origin/<branch>`, `refs/heads/<branch>` and `FETCH_HEAD` are unchanged (or absent) and no ref under `refs/git-rest/lock-read/` remains after the read (`git for-each-ref refs/git-rest/lock-read` prints nothing). Clean up by cancelling the slow operation's context (the process-group kill ends the hook).
 - `TestLockReadConcurrent`: 8 concurrent `ReadLock` calls while a `WriteFile` push runs; all return a valid `LockState` with no data race (run with `-race` in verification).
+- `TestLockReadParallelWhileRemoteAdvances`: 8 concurrent `ReadLock` calls while a second clone pushes a sequence of lock commits to the remote (the pusher records the remote head before each read starts via `git rev-parse` on the bare remote); every call returns a `LockState` with nil error — no `503`/`ErrLockUnavailable`/`cannot lock ref` — and each returned `head_sha` is equal to or a descendant of the remote head at that call's start (`git merge-base --is-ancestor <head-at-start> <returned-head-sha>`); after all calls return, `git for-each-ref refs/git-rest/lock-read` is empty.
 
 ## 3. Per-attempt repository mutex and per-attempt clock (`pkg/git/locks.go`)
 
@@ -119,7 +121,7 @@ Coding guides (in-container paths):
 <constraints>
 - Behaviour outside these points is unchanged; the HTTP API status codes and error bodies are unchanged, and 200 bodies gain only the fields specified in §4.
 - Errors wrapped with `github.com/bborbe/errors`; logging with `log/slog`; timestamps from the injected `libtime` getter (no `time.Now()` in `pkg/` except monotonic timing).
-- The read fetch never takes the repository mutex and never writes shared refs (`refs/remotes/origin/*`, `FETCH_HEAD`, `refs/heads/*`); its own ref is `refs/git-rest/lock-read`.
+- The read fetch never takes the repository mutex and never writes shared refs (`refs/remotes/origin/*`, `FETCH_HEAD`, `refs/heads/*`); each read uses its own ref `refs/git-rest/lock-read/<id>`, deleted after the read, and reads are not serialized against each other.
 - `liveLocksInFolder` never returns an error for a sibling's unparseable frontmatter; the requested page's own parse error still returns `ErrMissingFrontmatter`.
 - The skip warning is logged at most once per head.
 - Plain top-level `testing` tests in `pkg/git` named `TestLock...` (the spec's exception, `claim_refs_test.go` precedent).
@@ -133,7 +135,7 @@ Run from the repository root inside the container:
 ```
 GOFLAGS=-buildvcs=false go build ./...
 GOFLAGS=-buildvcs=false go test ./pkg/git -count=1 -run 'TestLock'
-GOFLAGS=-buildvcs=false go test ./pkg/git -race -count=1 -run 'TestLockReadConcurrent|TestLockReadAnswersWhileRepositoryMutexHeld'
+GOFLAGS=-buildvcs=false go test ./pkg/git -race -count=1 -run 'TestLockReadConcurrent|TestLockReadAnswersWhileRepositoryMutexHeld|TestLockReadParallelWhileRemoteAdvances'
 GOFLAGS=-buildvcs=false go test ./pkg/handler -count=1 -ginkgo.focus 'Lock'
 make precommit
 ```
@@ -142,7 +144,9 @@ All must exit 0. Then every line must print `ok`:
 
 ```
 grep -q 'unreadable task pages without lock fields skipped' pkg/git/locks.go && echo ok
-grep -q 'refs/git-rest/lock-read' pkg/git/locks.go && echo ok
+grep -q 'refs/git-rest/lock-read/' pkg/git/locks.go && echo ok
+grep -q 'update-ref' pkg/git/locks.go && echo ok
+grep -q 'TestLockReadParallelWhileRemoteAdvances' pkg/git/locks_test.go && echo ok
 grep -q 'TestLockReadAnswersWhileRepositoryMutexHeld' pkg/git/locks_test.go && echo ok
 grep -q 'TestLockReadConcurrent' pkg/git/locks_test.go && echo ok
 grep -q 'TestLockTakeReleasesRepositoryMutexDuringBackoff' pkg/git/locks_test.go && echo ok
