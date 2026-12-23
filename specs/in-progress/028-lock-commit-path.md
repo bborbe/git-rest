@@ -1,6 +1,8 @@
 ---
-status: approved
+status: prompted
 approved: "2026-12-23T16:38:02Z"
+generating: "2026-12-23T17:37:36Z"
+prompted: "2026-12-23T17:37:36Z"
 branch: dark-factory/lock-commit-path
 ---
 
