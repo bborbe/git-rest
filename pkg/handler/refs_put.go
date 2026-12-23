@@ -47,13 +47,18 @@ func NewRefsPutHandler(g git.Git) libhttp.WithError {
 const ErrorCodeClaimConflict = "CLAIM_CONFLICT"
 
 // mapRefWriteError translates a claim-ref write failure into the HTTP status
-// contract: a lost lease is 409, an invalid name is 400, everything else 500.
+// contract: a lost lease is 409, an invalid name is 400, a caller that gave up
+// waiting for an identical in-flight push is 504 (the push continues on the
+// leader's detached context — not a server failure), everything else 500.
 func mapRefWriteError(ctx context.Context, err error, message string) error {
 	if errors.Is(err, git.ErrRefConflict) {
 		return libhttp.WrapWithCode(err, ErrorCodeClaimConflict, http.StatusConflict)
 	}
 	if errors.Is(err, git.ErrInvalidRefName) {
 		return libhttp.WrapWithStatusCode(err, http.StatusBadRequest)
+	}
+	if errors.Is(err, git.ErrClaimPushWaitCancelled) {
+		return libhttp.WrapWithStatusCode(err, http.StatusGatewayTimeout)
 	}
 	return errors.Wrap(ctx, err, message)
 }
