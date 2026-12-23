@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.49.8
 
 - fix: return 504 (not 500) when a caller gives up waiting for an identical in-flight claim-ref push, so a client-side timeout is not counted as a claim-ref PUT 500 (the push continues on the leader's detached context)
 
