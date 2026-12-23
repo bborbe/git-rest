@@ -55,7 +55,7 @@ On SIGTERM the process flushes and pushes pending writes before exiting, bounded
 
 Pattern: **one StatefulSet per repo**. Each vault/repo becomes a named service (e.g. `vault-obsidian-trading`), with a dedicated PVC and a secret holding the SSH key.
 
-Reference deployment: `~/Documents/workspaces/nuke/git-rest/` (see the [`nuke` repository](https://github.com/bborbe/nuke)).
+Reference deployment: `$HOME/code/nuke/git-rest/` (see the [`nuke` repository](https://github.com/bborbe/nuke)).
 
 ### Required manifests
 
@@ -190,7 +190,7 @@ The memory reporter logs a breakdown when the Go heap exceeds `MEM_REPORT_THRESH
 
 ### Upgrades
 
-- New image tag → rolling restart re-pulls the image; existing PVC data is reused, so no re-clone is needed. The deployed tag is pinned by the `VERSION` variable in `~/Documents/workspaces/nuke/git-rest/Makefile`, which is the source of truth for what gets applied.
+- New image tag → rolling restart re-pulls the image; existing PVC data is reused, so no re-clone is needed. The deployed tag is pinned by the `VERSION` variable in `$HOME/code/nuke/git-rest/Makefile`, which is the source of truth for what gets applied.
 - Major config changes (e.g. new remote URL) → wipe the PVC or move the pod to a fresh PVC so bootstrap re-clones.
 
 ### Monitoring

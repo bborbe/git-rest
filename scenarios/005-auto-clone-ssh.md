@@ -22,7 +22,7 @@ REMOTE_URL="https://github.com/bborbe/run.git"
 ### Start with auto-clone (HTTPS public remote, no SSH key needed)
 
 ```bash
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR" \
   --listen :$PORT \
   --pull-interval 60s \
@@ -56,7 +56,7 @@ for i in $(seq 1 30); do curl -fsS "$BASE/healthz" >/dev/null 2>&1 && break; sle
 ```bash
 kill $SERVER_PID 2>/dev/null
 sleep 1
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR" \
   --listen :$PORT \
   --pull-interval 60s \
@@ -77,7 +77,7 @@ for i in $(seq 1 20); do curl -fsS "$BASE/healthz" >/dev/null 2>&1 && break; sle
 kill $SERVER_PID 2>/dev/null
 sleep 1
 WORK_DIR2=$(mktemp -d)/local-only
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR2" \
   --listen :$PORT \
   --pull-interval 60s \
@@ -96,7 +96,7 @@ for i in $(seq 1 20); do curl -fsS "$BASE/healthz" >/dev/null 2>&1 && break; sle
 kill $SERVER_PID 2>/dev/null
 sleep 1
 WORK_DIR3=$(mktemp -d)/badkey
-cd ~/Documents/workspaces/git-rest && go run main.go \
+cd $HOME/code/git-rest && go run main.go \
   --repo "$WORK_DIR3" \
   --listen :$PORT \
   --git-remote-url "$REMOTE_URL" \

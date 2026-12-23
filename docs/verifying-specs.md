@@ -12,7 +12,7 @@ The principle from `~/.claude/plugins/marketplaces/dark-factory/docs/spec-verifi
 | 2. Dev cluster e2e | dev k8s, deployed image consumed by `vault-obsidian-{openclaw,personal,trading}` | Real PVC, real SSH key/git remote, agent-task-controller round-trip, cross-pod retry semantics | Anything that depends on the StatefulSet template, cron pull cadence, or in-cluster networking |
 | 3. Prod cluster e2e | prod k8s | Real-traffic behavior at production scale (vault commits across workdays) | Specs that change throughput-sensitive paths or operator-visible behavior |
 
-Rule of thumb: **always rung 1**. Rung 2 if anything in the Dockerfile or the StatefulSet env contract changed. Rung 3 promotes immediately after rung 2 passes — no mandatory soak. git-rest is small, the change set per spec is well-bounded, and rollback is fast (revert the `VERSION` pin in `~/Documents/workspaces/nuke/git-rest/Makefile` + re-apply). If dev passes, prod follows.
+Rule of thumb: **always rung 1**. Rung 2 if anything in the Dockerfile or the StatefulSet env contract changed. Rung 3 promotes immediately after rung 2 passes — no mandatory soak. git-rest is small, the change set per spec is well-bounded, and rollback is fast (revert the `VERSION` pin in `$HOME/code/nuke/git-rest/Makefile` + re-apply). If dev passes, prod follows.
 
 ## Rung 1: local binary against a temp repo
 
@@ -20,7 +20,7 @@ git-rest is a single binary serving an HTTP API against a single git repo on dis
 
 ```bash
 # 1. Build fresh from current source
-cd ~/Documents/workspaces/git-rest
+cd $HOME/code/git-rest
 go build -o /tmp/git-rest-verify .
 
 # 2. Init temp repo
@@ -85,7 +85,7 @@ git clone -q origin.git work && cd work
 git config user.email repro@local && git config user.name repro
 
 # 3. Boot the puller FIRST, against the clean, level clone.
-cd ~/Documents/workspaces/git-rest && go build -o /tmp/git-rest-repro-bin .
+cd $HOME/code/git-rest && go build -o /tmp/git-rest-repro-bin .
 /tmp/git-rest-repro-bin -listen=:18445 -repo="$BASE/work" -pull-interval=10s -v=1 > "$BASE/run.log" 2>&1 &
 sleep 3
 
@@ -326,12 +326,12 @@ git-rest runs as `vault-obsidian-openclaw`, `vault-obsidian-personal`, and `vaul
 Pre-conditions:
 - Master is at the autoRelease tag for the spec (`git describe --tags --abbrev=0` matches the CHANGELOG entry's version)
 - Image `bborbe/git-rest:vX.Y.Z` is pushed to docker.io (autoRelease only tags + pushes commits; image build is `make buca` from the git-rest repo — same flow as `[[git-rest - Deploy New Version]]` runbook in Personal vault)
-- The `VERSION` pin in `~/Documents/workspaces/nuke/git-rest/Makefile` is bumped to the released tag and merged
+- The `VERSION` pin in `$HOME/code/nuke/git-rest/Makefile` is bumped to the released tag and merged
 
 Apply + verify:
 
 ```bash
-cd ~/Documents/workspaces/nuke && git pull && cd git-rest && BRANCH=dev make apply
+cd $HOME/code/nuke && git pull && cd git-rest && BRANCH=dev make apply
 
 # Force-restart pods (the StatefulSet template uses `random:` annotation but a manual restart guarantees fresh pull)
 kubectlnukedev -n dev rollout restart statefulset/vault-obsidian-openclaw
@@ -383,12 +383,12 @@ The nuke-hosted `vault-obsidian-{openclaw,personal,trading}` vaults are describe
 # 1. Publish the new git-rest image from the source repo. The `build` target is
 #    gated by `check-version-tag`, which refuses any $(VERSION) whose tag is not
 #    exactly at HEAD, so an untagged working tree needs ALLOW_UNTAGGED_BUILD=1.
-cd ~/Documents/workspaces/git-rest
+cd $HOME/code/git-rest
 VERSION=dev ALLOW_UNTAGGED_BUILD=1 make buca     # publishes docker.io/bborbe/git-rest:dev
 
 # 2. Move the one-line mirror's FROM pin to the tag published in step 1:
 #      FROM docker.io/bborbe/git-rest:dev
-cd ~/Documents/workspaces/sm-octopus/agent/git-rest
+cd $HOME/code/sm-octopus/agent/git-rest
 
 # 3. Rebuild the mirror image. This Makefile includes ../Makefile.docker, which is
 #    where `buca` lives. (`vault/obsidian-agent/`'s Makefile does NOT include
@@ -421,7 +421,7 @@ kubectldev -n agent exec vault-obsidian-agent-0 -- wget -qO- http://localhost:90
   | grep -m1 '^git_rest_build_info' | sed -E 's/.*commit="([^"]+)".*/\1/' | grep -E '^[0-9a-f]{7,40}$'
 
 # deploy_target: the commit the source repo is at
-$(git -C ~/Documents/workspaces/git-rest rev-parse --short HEAD)
+$(git -C $HOME/code/git-rest rev-parse --short HEAD)
 ```
 
 The StatefulSet renders `image: '{{"IMAGE_PREFIX" | env}}/git-rest:{{"BRANCH" | env}}'`, so dev runs the floating tag `git-rest:dev`; comparing a pod's image tag against `:dev` would succeed no matter which build is deployed, i.e. a check that cannot fail. The commit baked into the binary can differ from `HEAD`, so this check discriminates. It is a **short-SHA against short-SHA** comparison: `Makefile` passes `--build-arg BUILD_GIT_COMMIT=$(git rev-parse --short HEAD)`, so `deploy_target` must use `--short` — a full 40-character `rev-parse HEAD` would never compare equal even on a correct deploy. `wget` is present in the image, and the metric renders as `git_rest_build_info{commit="2b492ed",date="…",version="…"} 1`.
@@ -430,7 +430,7 @@ Rung 3 (prod promotion and verifying the prod symptom) is a separate task for th
 
 ### Rung 2/3 recipe: body-conflict auto-resolution (personal vault)
 
-This is the probe for the body-only conflict rule (spec 024). Rung 2 runs it on dev, rung 3 on prod, and the probe is identical apart from the kubectl wrapper and namespace. It requires the release carrying the body rule to be deployed: on dev, bump `VERSION` in `~/Documents/workspaces/nuke/git-rest/Makefile` and run `BRANCH=dev make apply`; on prod, the same with `BRANCH=master make apply` after promotion. The deploy gate below must be run from a tree whose HEAD contains the released tag carrying the fix — the main checkout after `git fetch --tags`, or the fix worktree after merging the released master into it. `git describe --tags --abbrev=0` resolves only tags reachable from HEAD, so a fix branch forked before the release prints the previous tag and the gate aborts against a correct deploy. Confirm the tag contains the fix commit with `git tag --contains <fix-commit>` before running.
+This is the probe for the body-only conflict rule (spec 024). Rung 2 runs it on dev, rung 3 on prod, and the probe is identical apart from the kubectl wrapper and namespace. It requires the release carrying the body rule to be deployed: on dev, bump `VERSION` in `$HOME/code/nuke/git-rest/Makefile` and run `BRANCH=dev make apply`; on prod, the same with `BRANCH=master make apply` after promotion. The deploy gate below must be run from a tree whose HEAD contains the released tag carrying the fix — the main checkout after `git fetch --tags`, or the fix worktree after merging the released master into it. `git describe --tags --abbrev=0` resolves only tags reachable from HEAD, so a fix branch forked before the release prints the previous tag and the gate aborts against a correct deploy. Confirm the tag contains the fix commit with `git tag --contains <fix-commit>` before running.
 
 **Fail-loud deploy gate.** Run this before the recipe touches the vault. A mismatch aborts with a non-zero exit and a message naming both versions:
 
@@ -501,7 +501,7 @@ The follow-up task `[[git-rest Merges Body-Conflict Hunks Instead of Quarantinin
 
 ## Rung 3: prod cluster e2e
 
-Promote immediately after rung 2 passes. Same shape as rung 2 but the `nuke/git-rest` apply with `BRANCH=master` and `kubectlnukeprod -n prod`: `cd ~/Documents/workspaces/nuke && git pull && cd git-rest && BRANCH=master make apply`. Reference: `[[git-rest - Deploy New Version]]` runbook for the dev→prod promotion pattern (mirror image, apply manifests, watch one full task-controller poll cycle).
+Promote immediately after rung 2 passes. Same shape as rung 2 but the `nuke/git-rest` apply with `BRANCH=master` and `kubectlnukeprod -n prod`: `cd $HOME/code/nuke && git pull && cd git-rest && BRANCH=master make apply`. Reference: `[[git-rest - Deploy New Version]]` runbook for the dev→prod promotion pattern (mirror image, apply manifests, watch one full task-controller poll cycle).
 
 Real prod traffic exercises more repos and longer running times than dev's narrow allowlist; transient failures (rate limits, ssh-key permission changes, conflicted merges) only show up here. Rollback is fast (revert the image tag + re-apply) so promote without soak.
 
