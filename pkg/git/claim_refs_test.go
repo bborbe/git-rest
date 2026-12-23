@@ -1342,6 +1342,46 @@ func TestClaimPutCoalescesRetryWithRecomputedLease(t *testing.T) {
 	}
 }
 
+// TestClaimPutWaiterCancelReturnsWaitCancelled proves that a caller that gives
+// up while waiting for an identical in-flight push returns
+// ErrClaimPushWaitCancelled (not a bare context error), while the leader's push
+// still completes.
+func TestClaimPutWaiterCancelReturnsWaitCancelled(t *testing.T) {
+	fixture := newClaimFixture(t)
+	counter := installCountingClaimPreReceiveHook(t, fixture.bare)
+	key := "claims/task/t-42"
+	req := git.ClaimRefRequest{
+		Cluster:    "c",
+		TaskID:     "t-42",
+		LeaseUntil: claimLeaseUntil,
+	}
+
+	leader := make(chan error, 1)
+	go func() {
+		_, err := fixture.clientA.PutClaimRef(context.Background(), key, req)
+		leader <- err
+	}()
+	waitForNonEmptyFile(t, counter)
+
+	waitCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := fixture.clientA.PutClaimRef(waitCtx, key, req); !errors.Is(
+		err,
+		git.ErrClaimPushWaitCancelled,
+	) {
+		t.Fatalf("waiter PutClaimRef: expected ErrClaimPushWaitCancelled, got %v", err)
+	}
+	if err := <-leader; err != nil {
+		t.Fatalf("leader PutClaimRef: %v", err)
+	}
+	if got := originRef(t, fixture.bare, "refs/"+key); got == "" {
+		t.Fatalf("leader push did not land the ref")
+	}
+}
+
 // TestClaimPutDoesNotCoalesceDifferentRequests proves that a write to the same
 // ref with a different lease expectation is not served by the in-flight write's
 // result: it runs its own push and gets its own lease conflict.

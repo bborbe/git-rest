@@ -92,6 +92,12 @@ type ClaimRefRequest struct {
 // ref write because another writer won the race.
 var ErrRefConflict = stderrors.New("claim ref conflict")
 
+// ErrClaimPushWaitCancelled is returned when a caller waiting for an identical
+// in-flight claim push gives up before that push finishes. The push itself is
+// not cancelled — it continues on the leader's detached context — so this is
+// the caller's own deadline, not a server failure.
+var ErrClaimPushWaitCancelled = stderrors.New("claim push wait cancelled")
+
 // ErrInvalidRefName is returned when a claim key or expected sha is not a safe,
 // well-formed ref name.
 var ErrInvalidRefName = stderrors.New("invalid claim ref name")
@@ -618,8 +624,11 @@ func (g *git) PutClaimRef(
 		case <-call.done:
 			return call.sha, call.err
 		case <-ctx.Done():
-			return "", errors.Wrap(
-				ctx, ctx.Err(), "claim ref push cancelled while waiting for the in-flight push",
+			return "", errors.Wrapf(
+				ctx,
+				ErrClaimPushWaitCancelled,
+				"claim ref push cancelled while waiting for the in-flight push: %v",
+				ctx.Err(),
 			)
 		}
 	}

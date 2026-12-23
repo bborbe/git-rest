@@ -330,6 +330,11 @@ var _ = Describe("Claim ref handlers", func() {
 					status: http.StatusBadRequest,
 				},
 				{
+					name:   "wait for an identical in-flight push cancelled",
+					err:    errors.Join(git.ErrClaimPushWaitCancelled, errWithMessage("waiting")),
+					status: http.StatusGatewayTimeout,
+				},
+				{
 					name:   "other failure",
 					err:    errWithMessage("boom"),
 					status: http.StatusInternalServerError,
