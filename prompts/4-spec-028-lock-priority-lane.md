@@ -62,7 +62,7 @@ Behaviour:
 - A waiter registers itself in an ordered waiter list; a priority waiter is served before any ordinary waiter on release (FIFO within the same priority).
 - `Lock` / `LockPriority` return `ctx.Err()` when `ctx` ends while waiting and remove the waiter so a cancelled waiter is never granted the mutex later.
 - The handoff is direct (the mutex stays held across the handoff), so no third goroutine can steal it between `Unlock` and the woken waiter.
-- `Unlock` on an unheld mutex is a programming error and must panic or be caught by tests (keep the same misuse semantics as `sync.Mutex`).
+- `Unlock` on an unheld mutex panics (same misuse semantics as `sync.Mutex`), and the mutex's zero value is ready to use (the `git` struct is built as `&git{repoPath: ...}` in tests).
 - Use only the standard library (`sync`, `context`, `time`); no new dependency and no raw `go func()` in production code.
 
 1.2 Update `pkg/git/git.go`:
@@ -70,11 +70,12 @@ Behaviour:
 - `lockWithContext(ctx)` becomes `return g.mu.Lock(ctx)` (ordinary waiter).
 - Add `lockPriorityWithContext(ctx)` returning `g.mu.LockPriority(ctx)`.
 - All existing `g.mu.Unlock()` call sites keep working unchanged (`repoMutex.Unlock()` has the same name); remove the `TryLock` spin loop.
+- Update the internal test `pkg/git/claim_mirror_internal_test.go`, which calls `g.mu.Lock()` with no arguments (lines ~70, ~108, ~176): pass a context (`g.mu.Lock(ctx)` or `g.mu.Lock(context.Background())`), because `repoMutex.Lock` takes one. Otherwise `make precommit` fails to compile the package's internal tests.
 - Add a short comment on `repoMutex` explaining the lock lane: the lock path's commit/push must not wait behind a queued ordinary-write flush.
 
 1.3 In `pkg/git/locks.go`, `TakeLock` and `ReleaseLock` acquire the repository mutex through `g.lockPriorityWithContext(ctx)` instead of `g.lockWithContext(ctx)`. Everything else about the lock path is unchanged: it does not read or write `g.pending`, does not call `FlushPendingIfDue`, and does not batch its commit with any pending write.
 
-1.4 `WriteFile`, `WriteFileIfAbsent`, `DeleteFile`, `FlushPending`, `FlushPendingIfDue`, `RecoverPendingWrites`, `Pull`, `beginBackgroundFlush`, `updateClaimMirrorRef` and `removeClaimMirrorRef` keep the ordinary `lockWithContext` path and their existing behaviour.
+1.4 `WriteFile`, `WriteFileIfAbsent`, `DeleteFile`, `ReadFile`, `ListFiles`, `Status`, `FlushPending`, `FlushPendingIfDue`, `RecoverPendingWrites`, `Pull`, `beginBackgroundFlush`, `Clone`, `Init`, `updateClaimMirrorRef` and `removeClaimMirrorRef` keep the ordinary `lockWithContext` path and their existing behaviour.
 
 ## 2. Test seam (`pkg/git/export_test.go`)
 
@@ -92,17 +93,19 @@ Use it to queue ordinary waiters deterministically in tests.
 
 Plain top-level `testing` tests in `pkg/git/lock_priority_test.go` (package `git_test`), named `TestLockPriority...` so `go test ./pkg/git -run 'TestLock'` selects them; a Ginkgo spec in `locks_priority_http_test.go` (package `main_test`, `Describe("Lock priority", ...)`) for the HTTP/coalesce path.
 
-3.1 `TestLockPriorityNotBatchedWithOrdinaryWrite` (AC9 first half, AC15 overlap): build a client with `WithLockEnabled(true)` and `WithCoalesce(git.CoalesceConfig{Enabled: true, Delay: 10 * time.Minute, MaxDelay: 10 * time.Minute})`; `WriteFile` an ordinary task file (staged in the pending set, not committed); `TakeLock` a lock on another task file; assert the remote head is the lock commit and the remote does not yet contain the ordinary change; assert the pending count is still 1 (the lock did not flush or absorb the pending write); then `FlushPending`; assert the remote now carries both the lock fields and the ordinary change, and the remote commit log shows the lock commit before the ordinary commit. Also assert no single commit carries both a `lock_` change and the ordinary change.
+3.1 `TestLockPriorityNotBatchedWithOrdinaryWrite` (AC9 first half, AC15 overlap): build a client with `WithLockEnabled(true)` and `WithCoalesce(git.CoalesceConfig{Enabled: true, Delay: 10 * time.Minute, MaxDelay: 10 * time.Minute})` (e.g. `newCoalesceFixtureWithMetricsAndOptions` in `coalesce_test.go`, extended with task files seeded at the origin carrying a `---` frontmatter block under `tasks/`, since `TakeLock` returns 422 on a file without frontmatter); `WriteFile` an ordinary task file (staged in the pending set, not committed); `TakeLock` a lock on another task file; assert the remote head is the lock commit and the remote does not yet contain the ordinary change; assert the pending count is still 1 (the lock did not flush or absorb the pending write; read it via the fixture's `FakeMetrics.SetWritePending` calls); then `FlushPending`; assert the remote now carries both the lock fields and the ordinary change, and the remote commit log shows the lock commit before the ordinary commit. Also assert no single commit carries both a `lock_` change and the ordinary change.
 
-3.2 `TestLockPriorityServedBeforeQueuedOrdinaryFlush` (AC9 second half): stage an ordinary write (coalesce enabled, long delay), then hold the repository mutex with `HoldRepoLockForTest`; start a goroutine calling `FlushPending` (ordinary waiter — it queues first), wait briefly until it is queued (e.g. 50 ms or a channel signal before the call plus a short settle), start a goroutine calling `TakeLock` on a different task file (priority waiter), then release the mutex. Assert both complete successfully and the remote commit log shows the lock commit before the ordinary flush commit. Assert the lock take did not wait for the coalesce window (it completed while the 10-minute delay had not elapsed).
+3.2 `TestLockPriorityServedBeforeQueuedOrdinaryFlush` (AC9 second half): stage an ordinary write (coalesce enabled, long delay), then hold the repository mutex with `HoldRepoLockForTest`; start a goroutine calling `FlushPending` (ordinary waiter — it queues first), wait until `FlushPending` is registered as a waiter (use a test-only waiter-count helper from `export_test.go` or poll it; do not rely on a fixed sleep), start a goroutine calling `TakeLock` on a different task file (priority waiter), then release the mutex. Assert both complete successfully and the remote commit log shows the lock commit before the ordinary flush commit. Assert the lock take did not wait for the coalesce window (it completed while the 10-minute delay had not elapsed).
 
-3.3 `TestLockPriorityLockWaitsForRepositoryMutexThenRechecks`: start a slow operation that holds the mutex (e.g. a write whose push is slowed by a `pre-receive` hook with `core.hooksPath hooks`, using the `claim_refs_test.go` hook pattern); while it holds the mutex start a `TakeLock`; when the slow operation finishes, the lock take re-fetches and re-checks against the new head (no lost update; the lock commit's parent is the fetched head). This covers the failure-mode row "Lock request while a pull/merge runs".
+3.3 `TestLockPriorityLockWaitsForRepositoryMutexThenRechecks`: start a slow operation that holds the mutex — prefer a slow `Pull` that merges a conflicting lock field (a `pre-receive` hook with `core.hooksPath hooks` using the `claim_refs_test.go` hook pattern can slow it); while it holds the mutex start a `TakeLock`; when the slow operation finishes, the lock take re-fetches and re-checks against the new head (no lost update; the lock commit's parent is the fetched head; the ordinary merge never combines two lock states). This covers the failure-mode row "Lock request while a pull/merge runs".
 
-3.4 `TestLockPriorityTwoTakesInOneInstanceSerialize`: two concurrent `TakeLock` calls with distinct `lock_id`s on the same task file in one client; both serialize on the repository mutex; exactly one returns a `LockResult` and the other returns `&LockHeldError` (or `ErrLockHeld`-matching); the remote carries the winner's lock fields and no commit from the loser.
+3.4 `TestLockPriorityTwoTakesInOneInstanceSerialize`: two concurrent `TakeLock` calls with distinct `lock_id`s on the same task file in one client; both serialize on the repository mutex; exactly one returns a `LockResult` and the other returns `*LockHeldError`; the remote carries the winner's lock fields and no commit from the loser.
 
 3.5 HTTP/coalesce spec in `locks_priority_http_test.go`: router built with a client configured with coalesce enabled and a long delay; `POST /api/v1/files/<ordinary task>` (staged, not flushed), then `POST /api/v1/locks/<locked task>`; assert the lock commit is on the remote while the ordinary write is still pending (the 10-minute flush window has not elapsed) and the ordinary write is not in the remote yet.
 
-3.6 Existing coalesce, flush and pull tests must pass unchanged.
+3.6 Direct `repoMutex` unit tests in `pkg/git/repomutex_internal_test.go` (package `git`): a cancelled `Lock`/`LockPriority` waiter returns `ctx.Err()` and is never granted the mutex when it is later released; a priority waiter is served before an ordinary waiter that queued earlier; two priority waiters are served FIFO; `Unlock` on an unheld mutex panics; the zero value is usable.
+
+3.7 Existing coalesce, flush and pull tests must pass unchanged.
 
 </requirements>
 

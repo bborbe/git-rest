@@ -38,7 +38,7 @@ With `--lock-enabled=true`, a caller can take a lock on a task file, release it 
 - git-rest runs at a 2-CPU limit on nuke prod; a lock attempt must be cheap and must not wait behind ordinary writes.
 - The skew margin S is 2 minutes (a constant, not a flag). A taker treats a lock as expired only when `lock_valid_until + S < now` on its own clock; a lock is live while `lock_valid_until + S >= now`. The holder-side rule (`lock_valid_until > now + S`) belongs to the executor and is out of scope (Non-goals).
 - The key check is per live folder: a lock held by a task file in another folder does not block a take. "Last fetched remote head" means the task file as of the most recent successful fetch of the served branch by git-rest, whatever triggered it (the periodic pull, a lock take/release fetch, or the read endpoint's fetch).
-- The four-part push metric covers every push (ordinary and lock) because both go through the same push helper.
+- The four-part push metric covers every branch push — ordinary, lock, claim-ref and rescue. Today the claim-ref push (`pushClaimRef` in `pkg/git/claim_refs.go`) and the rescue push (`rescueDirtyTree` in `pkg/git/git.go`) bypass the shared push helper; prompt 5 routes both through `runPushOnce` so every push is measured.
 
 ## Acceptance Criteria
 
