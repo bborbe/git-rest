@@ -93,6 +93,16 @@ func SetClaimMirrorFreshAtForTest(g Git, at time.Time) {
 	impl.claimMirrorMu.Unlock()
 }
 
+// LastKnownRemoteHeadForTest exposes lastKnownRemoteHead to the external test
+// package. Test builds only.
+func LastKnownRemoteHeadForTest(ctx context.Context, g Git) (string, error) {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("LastKnownRemoteHeadForTest: Git is not a *git")
+	}
+	return impl.lastKnownRemoteHead(ctx)
+}
+
 // ClaimPushTimeoutForTest returns the effective claim-push timeout budget a Git
 // was constructed with, including the default when no option was passed. Test
 // builds only.

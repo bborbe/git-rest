@@ -1,7 +1,13 @@
 ---
-spec: ["028-lock-commit-path"]
-status: draft
+status: completed
+spec: [028-lock-commit-path]
+summary: Implemented lock flags/wiring, the task-file lock-field model, and POST/DELETE/GET /api/v1/locks endpoints with drop-on-rejection, lost-reply resolution, bounded retries, and untouched local work; CHANGELOG entry deferred to prompt 6 per constraints.
+execution_id: git-rest-lock-commit-path-exec-117-spec-028-lock-config-and-endpoints
+dark-factory-version: v0.201.8
 created: "2026-12-23T16:54:53Z"
+queued: "2026-12-23T19:10:05Z"
+started: "2026-12-23T20:46:26Z"
+completed: "2026-12-23T21:11:24Z"
 ---
 
 # Lock path: config flags, lock-field model, take/release/read endpoints

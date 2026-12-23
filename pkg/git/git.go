@@ -198,6 +198,15 @@ type Git interface {
 	// RecoverPendingWrites commits and pushes paths left staged in the index by a
 	// crash, before the HTTP server starts serving. A no-op when nothing is staged.
 	RecoverPendingWrites(ctx context.Context) error
+	// TakeLock takes a lock on a task file by committing the five lock fields on
+	// the fetched remote head and pushing without force.
+	TakeLock(ctx context.Context, path string, request LockRequest) (LockResult, error)
+	// ReleaseLock removes the five lock fields from a task file when its lock_id
+	// matches the given lockID, pushing one commit without force.
+	ReleaseLock(ctx context.Context, path string, lockID string) (LockReleaseResult, error)
+	// ReadLock fetches the served branch and returns the lock state of the task
+	// file at the fetched remote head.
+	ReadLock(ctx context.Context, path string) (LockState, error)
 }
 
 // CoalesceConfig controls write coalescing. Enabled=false restores the
@@ -225,6 +234,13 @@ type GitOptions struct {
 	// outlives the pull budget can still converge. Zero uses the default
 	// defaultFlushTimeout.
 	FlushTimeout libtime.Duration
+	// LockEnabled enables the task-file lock endpoints and lock code path.
+	LockEnabled bool
+	// LockFetchTimeout bounds the lock path's fetch of the served branch. Zero
+	// uses the default defaultLockFetchTimeout.
+	LockFetchTimeout libtime.Duration
+	// Cluster is the cluster label for the push and lock-attempt metrics.
+	Cluster string
 }
 
 // GitOption modifies GitOptions.
@@ -262,6 +278,29 @@ func WithFlushTimeout(timeout libtime.Duration) GitOption {
 	}
 }
 
+// WithLockEnabled enables or disables the task-file lock endpoints and lock
+// code path. The lock path is off by default.
+func WithLockEnabled(enabled bool) GitOption {
+	return func(opts *GitOptions) {
+		opts.LockEnabled = enabled
+	}
+}
+
+// WithLockFetchTimeout sets the timeout for the lock path's git fetch of the
+// served branch. Zero uses the default defaultLockFetchTimeout.
+func WithLockFetchTimeout(timeout libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.LockFetchTimeout = timeout
+	}
+}
+
+// WithCluster sets the cluster label for the push and lock-attempt metrics.
+func WithCluster(cluster string) GitOption {
+	return func(opts *GitOptions) {
+		opts.Cluster = cluster
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -287,6 +326,9 @@ func New(
 		pullInterval:          gitOptions.ClaimMirrorPullInterval,
 		claimPushTimeout:      gitOptions.ClaimPushTimeout,
 		flushTimeout:          gitOptions.FlushTimeout,
+		lockEnabled:           gitOptions.LockEnabled,
+		lockFetchTimeout:      gitOptions.LockFetchTimeout,
+		cluster:               gitOptions.Cluster,
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -313,6 +355,13 @@ type git struct {
 	pullInterval          libtime.Duration
 	claimPushTimeout      libtime.Duration
 	flushTimeout          libtime.Duration
+	lockEnabled           bool
+	lockFetchTimeout      libtime.Duration
+	cluster               string
+	// remoteHeadMu guards lastRemoteHead, the served branch head recorded after
+	// every successful fetch of the served branch and every successful lock push.
+	remoteHeadMu   sync.Mutex
+	lastRemoteHead string
 	// flushMu guards flushDone. flushDone is non-nil while a background flush is
 	// in flight and is closed when that flush has finished.
 	flushMu            sync.Mutex
@@ -513,6 +562,13 @@ func isRetryablePushRejection(output string) bool {
 		strings.Contains(output, "(non-fast-forward)")
 }
 
+// runPushOnce runs one `git push` invocation and returns its combined output.
+// Every push path routes through this helper so the four-part push metric can
+// be recorded in one place.
+func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
+	return g.runCmdRaw(ctx, g.repoPath, args...)
+}
+
 // pushWithRetry pushes the current branch and retries in-attempt when git
 // rejects the push because the remote moved after our fetch. A first-attempt
 // success behaves exactly like a plain `git push`: no extra commands, no log
@@ -529,7 +585,7 @@ func (g *git) pushWithRetry(ctx context.Context, upstream string) error {
 		default:
 		}
 		start := g.currentDateTimeGetter.Now()
-		out, err := g.runCmdRaw(ctx, g.repoPath, args...)
+		out, err := g.runPushOnce(ctx, args...)
 		g.metrics.ObserveGitOperation("push", time.Since(time.Time(start)).Seconds())
 		if err == nil {
 			if attempt > 1 {
@@ -1547,8 +1603,10 @@ func (g *git) pullFetchSHAs(
 		g.metrics.IncGitOperationError("pull")
 		return "", "", "", errors.Wrap(ctx, e, "merge-base failed")
 	}
+	remoteSHA = strings.TrimSpace(string(remoteOut))
+	g.recordRemoteHead(remoteSHA)
 	return strings.TrimSpace(string(localOut)),
-		strings.TrimSpace(string(remoteOut)),
+		remoteSHA,
 		strings.TrimSpace(string(baseOut)),
 		nil
 }
