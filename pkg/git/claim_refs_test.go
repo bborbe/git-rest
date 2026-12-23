@@ -1171,7 +1171,10 @@ func TestClaimPushTimeoutIsEnforced(t *testing.T) {
 		t.Fatal("PutClaimRef with a 5s budget: expected an error")
 	}
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
-		t.Fatalf("PutClaimRef took %v, expected the 5s budget to bound it well below the 20s hook sleep", elapsed)
+		t.Fatalf(
+			"PutClaimRef took %v, expected the 5s budget to bound it well below the 20s hook sleep",
+			elapsed,
+		)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
