@@ -127,7 +127,9 @@ Identical concurrent writes — the same ref, expected sha and claim metadata
 (`lease_until` and the commit nonce may differ, because a retry recomputes them)
 — share one origin push: the first performs it and the others wait for its
 result, so a client retrying an identical write while it is still in flight
-does not start a second push.
+does not start a second push. A waiter that gives up before the in-flight push
+finishes gets `504` (not `500`): the push is not cancelled, it continues on the
+leader's detached context, so the caller's own deadline is not a server error.
 
 Every claim-ref request is counted in
 `git_rest_ref_requests_total{op,result}`, with `op` in `get`, `put`, `delete`
