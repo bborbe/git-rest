@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- helm chart 0.1.9: add top-level `cluster` (renders `CLUSTER`) and per-vault `lockEnabled` (renders `LOCK_ENABLED=true` only when set; default off renders no new env)
+- feat: helm chart 0.1.9 adds top-level `cluster` (renders `CLUSTER`) and per-vault `lockEnabled` (renders `LOCK_ENABLED=true` only when set; default off renders no new env)
 
 ## v0.49.8
 
