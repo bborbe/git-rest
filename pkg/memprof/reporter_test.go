@@ -69,6 +69,11 @@ var _ = Describe("Reporter", func() {
 				held[i] = byte(i)
 			}
 			defer runtime.KeepAlive(held)
+			// A large allocation is sampled into the per-P profile buffer and only
+			// merged into the global profile by a GC cycle; without this the
+			// in-use profile can be read before the sample is visible, and under a
+			// tight GOGC the 8 MB site is missing from the top sites.
+			runtime.GC()
 
 			sites := memprof.TopSitesForTest(10)
 
@@ -95,6 +100,7 @@ var _ = Describe("Reporter", func() {
 				held[i] = byte(i)
 			}
 			defer runtime.KeepAlive(held)
+			runtime.GC()
 
 			Expect(len(memprof.TopSitesForTest(2))).To(BeNumerically("<=", 2))
 		})
@@ -105,6 +111,7 @@ var _ = Describe("Reporter", func() {
 				held[i] = byte(i)
 			}
 			defer runtime.KeepAlive(held)
+			runtime.GC()
 
 			sites := memprof.TopSitesForTest(10)
 			for i := 1; i < len(sites); i++ {
