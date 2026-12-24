@@ -228,21 +228,41 @@ func hasLockOrMergeKey(content []byte) bool {
 // scalar, or for lock_keys a flat sequence of scalars; no anchor or alias on
 // any lock_* key or value.
 func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
-	frontmatter, _, ok := splitFrontmatter(string(content))
+	mapping, ok := lockGuardMapping(content)
 	if !ok {
 		return false, nil
 	}
+	if mapping == nil {
+		return true, map[string]string{}
+	}
+	return lockKeysSimpleForm(mapping)
+}
+
+// lockGuardMapping parses the frontmatter into its top-level mapping. ok is
+// false when the page is not in simple form (unparseable or not a mapping);
+// a nil mapping with ok true means the frontmatter has no keys.
+func lockGuardMapping(content []byte) (*yaml.Node, bool) {
+	frontmatter, _, ok := splitFrontmatter(string(content))
+	if !ok {
+		return nil, false
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
-		return false, nil
+		return nil, false
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
-		return true, map[string]string{}
+		return nil, true
 	}
 	mapping := doc.Content[0]
 	if mapping.Kind != yaml.MappingNode {
-		return false, nil
+		return nil, false
 	}
+	return mapping, true
+}
+
+// lockKeysSimpleForm checks every lock_* entry of the mapping and returns the
+// scalar values of unknown lock_* keys.
+func lockKeysSimpleForm(mapping *yaml.Node) (bool, map[string]string) {
 	seen := map[string]bool{}
 	unknown := map[string]string{}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -255,35 +275,51 @@ func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
 		if !strings.HasPrefix(key, "lock_") {
 			continue
 		}
-		if keyNode.Kind != yaml.ScalarNode || keyNode.Anchor != "" {
-			return false, nil
-		}
-		if seen[key] {
+		if seen[key] || keyNode.Kind != yaml.ScalarNode || keyNode.Anchor != "" {
 			return false, nil
 		}
 		seen[key] = true
-		if valueNode.Kind == yaml.AliasNode || valueNode.Anchor != "" {
+		ok, unknownValue := checkLockValueSimpleForm(key, valueNode)
+		if !ok {
 			return false, nil
 		}
-		if key == "lock_keys" {
-			if valueNode.Kind != yaml.SequenceNode {
-				return false, nil
-			}
-			for _, item := range valueNode.Content {
-				if item.Kind != yaml.ScalarNode || item.Anchor != "" {
-					return false, nil
-				}
-			}
-			continue
-		}
-		if valueNode.Kind != yaml.ScalarNode {
-			return false, nil
-		}
-		if !isKnownLockFieldKey(key) {
-			unknown[key] = valueNode.Value
+		if unknownValue != nil {
+			unknown[key] = *unknownValue
 		}
 	}
 	return true, unknown
+}
+
+// checkLockValueSimpleForm checks one lock value: no alias or anchor, a flat
+// scalar sequence for lock_keys, a scalar otherwise. For an unknown lock_* key
+// the scalar value is returned.
+func checkLockValueSimpleForm(key string, valueNode *yaml.Node) (bool, *string) {
+	if valueNode.Kind == yaml.AliasNode || valueNode.Anchor != "" {
+		return false, nil
+	}
+	if key == "lock_keys" {
+		return lockKeysValueSimpleForm(valueNode), nil
+	}
+	if valueNode.Kind != yaml.ScalarNode {
+		return false, nil
+	}
+	if isKnownLockFieldKey(key) {
+		return true, nil
+	}
+	value := valueNode.Value
+	return true, &value
+}
+
+func lockKeysValueSimpleForm(valueNode *yaml.Node) bool {
+	if valueNode.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, item := range valueNode.Content {
+		if item.Kind != yaml.ScalarNode || item.Anchor != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // isKnownLockFieldKey reports whether key is one of the five lock fields the
