@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Added TestLockRace (SameTask, SamePRKey, LostReply, ConcurrentOrdinaryWrite, Paused with counter assertion) and TestLockCostMeasurement for the 40,496-file live folder; make precommit exits 0.
+execution_id: b5f2f870-0790-5264-b144-f2861abe3a6e-exec-124-spec-028-lock-race-harness
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:17Z"
+started: "2026-12-24T12:36:53Z"
+completed: "2026-12-24T13:08:40Z"
 ---
 
 # Lock race harness and 40,496-file cost measurement
