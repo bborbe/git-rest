@@ -27,11 +27,11 @@ Read `docs/dod.md` for the project Definition of Done. There is no repo-root `CL
 Read before changing anything:
 
 - `specs/in-progress/028-lock-commit-path.md` — AC2, AC3, AC4, AC5(d), AC8, AC11, AC16; Verification (container-executable `go test ./pkg/git -run 'TestLock'`, including `TestLockRace`); Suggested Decomposition row 7.
-- `prompts/1-spec-028-lock-config-and-endpoints.md` — endpoints, status codes, error codes, the lost-reply git shim pattern, commit messages `git-rest: lock <path>` / `git-rest: release <path>`.
-- `prompts/3-spec-028-lock-incremental-index.md` — `newLargeLiveFolderFixture` (`package git_test`, `lock_index_test.go`) and `NewLockIndexTestHandle` (`pkg/git/export_test.go`, `package git`), both reusable here.
-- `prompts/2-spec-028-lock-write-guard-and-resolver.md` — `ErrLockFieldsReadonly` / `LOCK_FIELDS_READONLY` (422) mapping referenced in 2.4.
+- `prompts/completed/117-spec-028-lock-config-and-endpoints.md` — endpoints, status codes, error codes, the lost-reply git shim pattern, commit messages `git-rest: lock <path>` / `git-rest: release <path>`.
+- `prompts/completed/120-spec-028-lock-incremental-index.md` — `newLargeLiveFolderFixture` (`package git_test`, `lock_index_test.go`) and `NewLockIndexTestHandle` (`pkg/git/export_test.go`, `package git`), both reusable here.
+- `prompts/completed/119-spec-028-lock-write-guard-and-resolver.md` — `ErrLockFieldsReadonly` / `LOCK_FIELDS_READONLY` (422) mapping referenced in 2.4.
 - `docs/api.md` — raw-body `POST /api/v1/files/{path}` semantics used in 2.4.
-- `prompts/5-spec-028-lock-push-metrics.md` — metric names and labels for the counter assertion.
+- `prompts/completed/122-spec-028-lock-push-metrics.md` — metric names and labels for the counter assertion.
 - `pkg/git/claim_refs_test.go` — `mustGit`, fixture and hook patterns; `pkg/git/coalesce_durability_test.go` — plain top-level `Test...` exception precedent.
 - `main_test.go` — `gexec.Build(".", "-mod=mod")` / `exec.Command("git", ...)` style, readiness polling patterns.
 - `pkg/git/export_test.go` — test-only exports.
@@ -107,7 +107,7 @@ Print which branch was taken for each run (`run=N branch=<own|competing|retry> s
 </requirements>
 
 <constraints>
-- This prompt adds tests only; no production behaviour changes. Test-only seams go in `pkg/git/export_test.go`.
+- This prompt adds tests only; no production behaviour changes. Test-only seams go in `pkg/git/export_test.go`. Do NOT edit `CHANGELOG.md`, `docs/`, `README.md`, `specs/` or any non-test file — the branch must merge into master without touching files the lock release changes.
 - `TestLockRace` is a plain top-level `testing.T` test in `pkg/git` (the documented exception, like `coalesce_durability_test.go`) so `go test ./pkg/git -run TestLockRace` selects it; subtests are selectable with `-run 'TestLockRace/<Name>'`. The coding guide's `go-testing/no-testing-t-direct` rule is intentionally waived for this test and for `TestLockCostMeasurement` (selected by the verification's `-run 'TestLock'`) by the spec's Constraints; do not convert them to Ginkgo.
 - Per-run and measurement lines are printed with `fmt.Printf` (required visible in non-`-v` `go test` output); this is a spec-mandated exception to `docs/dod.md`'s no-print rule.
 - Keep every test/helper function within the linter budgets (`funlen` 80 lines / 50 statements, `gocognit` 20, `maintidx` 20) by extracting helpers (fixture, instance start, runOnce, assertLoser), as `claim_refs_test.go` does (its longest function is 60 lines).
