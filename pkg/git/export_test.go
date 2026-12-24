@@ -14,6 +14,21 @@ import (
 	"github.com/bborbe/git-rest/pkg/metrics"
 )
 
+// newTestGit returns a hand-built *git with the production clock set, so a
+// test that constructs a git directly never hits a nil currentDateTimeGetter
+// in the lock-wait timing path. Test builds only.
+func newTestGit() *git {
+	return &git{currentDateTimeGetter: libtime.NewCurrentDateTime()}
+}
+
+// newTestGitWithRepo returns a hand-built *git for repoPath with the
+// production clock set. Test builds only.
+func newTestGitWithRepo(repoPath string) *git {
+	g := newTestGit()
+	g.repoPath = repoPath
+	return g
+}
+
 // NormalizeTaskPhaseForTest exposes normalizeTaskPhase to the external test
 // package. Test builds only.
 var NormalizeTaskPhaseForTest = normalizeTaskPhase
@@ -25,7 +40,7 @@ func CleanupStaleLocksForCycle(
 	repoPath string,
 	probe func(context.Context, string) (bool, bool),
 ) func(context.Context) error {
-	g := &git{repoPath: repoPath}
+	g := newTestGitWithRepo(repoPath)
 	return func(ctx context.Context) error {
 		return g.cleanupStaleLocks(ctx, probe)
 	}
@@ -90,7 +105,9 @@ func WithLockBackoffForTest(fn func(attempt int) time.Duration) GitOption {
 // NewGitWithClaimOrigin returns a Git whose claim-ref listing talks to origin
 // instead of the git binary. Test builds only.
 func NewGitWithClaimOrigin(origin ClaimOrigin) Git {
-	return &git{origin: origin}
+	g := newTestGit()
+	g.origin = origin
+	return g
 }
 
 // NewGitWithClaimMirrorForTest returns a Git backed by repoPath whose
@@ -401,6 +418,6 @@ func ReadFolderFilesForTest(
 	repoPath, head string,
 	paths []string,
 ) (map[string][]byte, error) {
-	g := &git{repoPath: repoPath}
+	g := newTestGitWithRepo(repoPath)
 	return g.readFolderFiles(ctx, head, paths)
 }

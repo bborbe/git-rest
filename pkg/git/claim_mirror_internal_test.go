@@ -71,7 +71,7 @@ func mustLockRepoForTest(t *testing.T, g *git) {
 
 func TestClaimMirrorUpdateWaitsForRepoLock(t *testing.T) {
 	repo, sha := newClaimMirrorTestRepo(t)
-	g := &git{repoPath: repo}
+	g := newTestGitWithRepo(repo)
 	ctx := context.Background()
 	ref := "refs/claim-mirror/task/lock-update"
 
@@ -108,7 +108,7 @@ func TestClaimMirrorUpdateWaitsForRepoLock(t *testing.T) {
 
 func TestClaimMirrorRemoveWaitsForRepoLock(t *testing.T) {
 	repo, sha := newClaimMirrorTestRepo(t)
-	g := &git{repoPath: repo}
+	g := newTestGitWithRepo(repo)
 	ctx := context.Background()
 	ref := "refs/claim-mirror/task/lock-remove"
 	claimMirrorGit(t, repo, "update-ref", ref, sha)
@@ -180,7 +180,7 @@ func TestClaimMirrorLockFailureLeavesRefUntouched(t *testing.T) {
 			}
 			buf, restore := captureClaimMirrorSlogLogs()
 			defer restore()
-			g := &git{repoPath: repo}
+			g := newTestGitWithRepo(repo)
 			mustLockRepoForTest(t, g)
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
