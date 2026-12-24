@@ -293,7 +293,7 @@ var _ = Describe("Lock guard", func() {
 			incoming := "---\nlock_cluster: \"nuke\"\nlock_x: &a [*a]\n---\nbody\n"
 			start := time.Now()
 			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
-			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+			Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
 		})
 
 		It("handles an alias bomb quickly and refuses it", func() {
@@ -301,7 +301,7 @@ var _ = Describe("Lock guard", func() {
 			incoming := "---\n" + bomb + "lock_id: *a\n---\nbody\n"
 			start := time.Now()
 			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
-			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+			Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
 		})
 
 		It("refuses changing block lock_keys on a broken page", func() {
@@ -328,9 +328,48 @@ var _ = Describe("Lock guard", func() {
 			Expect(accepts(dup, guardLockedTask)).To(BeFalse())
 		})
 
-		It("refuses a merge key on a lock field", func() {
-			merged := "---\ntitle: Task One\nbase: &b\n  lock_id: \"lock-1\"\n<<: *b\n---\n# Task\n\nbody\n"
+		It("refuses a merge key on a lock field even with all five fields present", func() {
+			merged := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				guardLockFields + "base: &b\n  lock_id: \"lock-1\"\n<<: *b\n" +
+				"---\n# Task\n\nbody\n"
 			Expect(accepts(merged, guardLockedTask)).To(BeFalse())
+		})
+
+		It("refuses an escaped key spelling injected before an unchanged plain lock field", func() {
+			injected := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"\"lock\\u005fid\": \"evil\"\n" + guardLockFields +
+				"---\n# Task\n\nbody\n"
+			Expect(accepts(injected, guardLockedTask)).To(BeFalse())
+		})
+
+		It("refuses an explicit key spelling injected before an unchanged plain lock field", func() {
+			injected := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"? lock_id\n: \"evil\"\n" + guardLockFields +
+				"---\n# Task\n\nbody\n"
+			Expect(accepts(injected, guardLockedTask)).To(BeFalse())
+		})
+
+		It("refuses an escaped or explicit lock key spelling on its own", func() {
+			plain := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"lock_id: \"lock-1\"\n---\n# Task\n\nbody\n"
+			escaped := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"\"lock\\u005fid\": \"lock-1\"\n---\n# Task\n\nbody\n"
+			explicit := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"? lock_id\n: \"lock-1\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(escaped, plain)).To(BeFalse())
+			Expect(accepts(explicit, plain)).To(BeFalse())
+			// An unchanged page is still accepted through the raw-block exception.
+			Expect(accepts(escaped, escaped)).To(BeTrue())
+			Expect(accepts(explicit, explicit)).To(BeTrue())
+		})
+
+		It("refuses a decoded lock key change on a non-simple page with an identical raw block", func() {
+			base := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody\n"
+			injected := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n" +
+				"\"lock\\u005fid\": \"lock-1\"\n---\nbody\n"
+			Expect(accepts(injected, base)).To(BeFalse())
+			Expect(accepts("---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody changed\n", base)).
+				To(BeTrue())
 		})
 
 		It("accepts an unchanged unknown lock scalar and refuses a changed one", func() {

@@ -188,7 +188,81 @@ func lockGuardAccepts(incoming, before []byte) bool {
 	if inSimple && beforeSimple {
 		return maps.Equal(inUnknown, beforeUnknown)
 	}
+	if !rawLockKeysCompatible(incoming, before) {
+		return false
+	}
 	return rawLockBlock(incoming) == rawLockBlock(before)
+}
+
+// rawLockKeysCompatible reports whether the decoded top-level lock_* keys
+// (names and count) are equal whenever the YAML parses on both sides. When
+// only one side parses (for example a repair of a broken page), the parsing
+// side's decoded keys must equal its own raw top-level lock_* keys and both
+// sides' raw top-level lock_* keys must be equal.
+func rawLockKeysCompatible(incoming, before []byte) bool {
+	inKeys, inParsed := decodedLockKeys(incoming)
+	beforeKeys, beforeParsed := decodedLockKeys(before)
+	switch {
+	case inParsed && beforeParsed:
+		return maps.Equal(inKeys, beforeKeys)
+	case inParsed:
+		return maps.Equal(inKeys, rawTopLevelLockKeys(incoming)) &&
+			maps.Equal(rawTopLevelLockKeys(incoming), rawTopLevelLockKeys(before))
+	case beforeParsed:
+		return maps.Equal(beforeKeys, rawTopLevelLockKeys(before)) &&
+			maps.Equal(rawTopLevelLockKeys(incoming), rawTopLevelLockKeys(before))
+	default:
+		return true
+	}
+}
+
+// decodedLockKeys returns the top-level lock_* key names the YAML parser sees
+// in content (with multiplicity) and whether the frontmatter parses as a
+// mapping.
+func decodedLockKeys(content []byte) (map[string]int, bool) {
+	mapping, ok := lockGuardMapping(content)
+	if !ok {
+		return nil, false
+	}
+	if mapping == nil {
+		return map[string]int{}, true
+	}
+	return decodedLockKeyCounts(mapping), true
+}
+
+// decodedLockKeyCounts counts the top-level lock_* keys of mapping.
+func decodedLockKeyCounts(mapping *yaml.Node) map[string]int {
+	counts := map[string]int{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key := mapping.Content[i].Value
+		if strings.HasPrefix(key, "lock_") {
+			counts[key]++
+		}
+	}
+	return counts
+}
+
+// rawTopLevelLockKeys counts the top-level frontmatter lines whose raw key
+// starts with lock_, as the line-based writer sees them (plain or simply
+// quoted spelling).
+func rawTopLevelLockKeys(content []byte) map[string]int {
+	counts := map[string]int{}
+	lines := strings.Split(string(content), "\n")
+	closing, ok := frontmatterLineBounds(lines)
+	if !ok {
+		return counts
+	}
+	for i := 1; i < closing; i++ {
+		line := strings.TrimSuffix(lines[i], "\r")
+		if len(line) == 0 || line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		key, ok := rawFrontmatterKey(line)
+		if ok && strings.HasPrefix(key, "lock_") {
+			counts[key]++
+		}
+	}
+	return counts
 }
 
 // hasLockOrMergeKey reports whether the page carries any lock_* key or a "<<"
@@ -226,7 +300,9 @@ func hasLockOrMergeKey(content []byte) bool {
 // and returns the unknown lock_* scalar values. Simple form: YAML parses; no
 // "<<" merge key; every lock_* key is a unique scalar key; its value is a
 // scalar, or for lock_keys a flat sequence of scalars; no anchor or alias on
-// any lock_* key or value.
+// any lock_* key or value; and every lock_* key the YAML parser decodes is
+// also a top-level raw key line with the same name (same names, same count,
+// plain or simply quoted), so the line-based writer can find it.
 func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
 	mapping, ok := lockGuardMapping(content)
 	if !ok {
@@ -235,7 +311,14 @@ func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
 	if mapping == nil {
 		return true, map[string]string{}
 	}
-	return lockKeysSimpleForm(mapping)
+	simple, unknown := lockKeysSimpleForm(mapping)
+	if !simple {
+		return false, nil
+	}
+	if !maps.Equal(decodedLockKeyCounts(mapping), rawTopLevelLockKeys(content)) {
+		return false, nil
+	}
+	return true, unknown
 }
 
 // lockGuardMapping parses the frontmatter into its top-level mapping. ok is

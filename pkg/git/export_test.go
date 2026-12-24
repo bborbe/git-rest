@@ -254,6 +254,28 @@ func LockGuardEffectiveFieldsForTest(content []byte) LockFields {
 	return lockFieldsFromGuardFields(fields)
 }
 
+// LockGuardDecodedLockKeysForTest returns the top-level lock_* keys the YAML
+// parser sees in content (with multiplicity) and whether the frontmatter
+// parses as a mapping. Test builds only.
+func LockGuardDecodedLockKeysForTest(content []byte) (map[string]int, bool) {
+	return decodedLockKeys(content)
+}
+
+// LockGuardRawLockKeysForTest returns the top-level raw lock_* key lines of
+// content (with multiplicity). Test builds only.
+func LockGuardRawLockKeysForTest(content []byte) map[string]int {
+	return rawTopLevelLockKeys(content)
+}
+
+// ApplyRemoteLockFieldsForTest exposes applyRemoteLockFields so tests can drive
+// it against a synthetic index. Test builds only.
+func ApplyRemoteLockFieldsForTest(
+	ctx context.Context,
+	repoPath, path, merged string,
+) (string, error) {
+	return applyRemoteLockFields(ctx, repoPath, path, merged)
+}
+
 // LockGuardLenientFieldsForTest returns the five lock fields
 // parseLockFieldsLenient reads from content, with sorted keys. Test builds only.
 func LockGuardLenientFieldsForTest(content []byte) LockFields {
@@ -338,7 +360,7 @@ type LockIndexTestHandle struct {
 // deps for repoPath, wrapping readFile and readFiles to increment reads per
 // file read (a batch call counts one per requested path). Test builds only.
 func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
-	g := &git{repoPath: repoPath, currentDateTimeGetter: libtime.NewCurrentDateTime()}
+	g := newTestGitWithRepo(repoPath)
 	index := newLockIndex()
 	g.lockIndex = index
 	h := &LockIndexTestHandle{index: index, reads: reads}

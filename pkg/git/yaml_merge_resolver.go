@@ -69,13 +69,18 @@ type yamlMergeResolver struct {
 
 // finalContent applies the post-processing shared by both write paths: it
 // normalizes the documented phase alias and, when the lock path is enabled,
-// rewrites the lock_* fields to the remote side's copy verbatim.
-func (r *yamlMergeResolver) finalContent(ctx context.Context, path, content string) string {
+// rewrites the lock_* fields to the remote side's copy verbatim. It returns an
+// error when the remote lock state cannot be established and a lock field is
+// present on either side.
+func (r *yamlMergeResolver) finalContent(
+	ctx context.Context,
+	path, content string,
+) (string, error) {
 	normalized := string(normalizeTaskPhase(path, []byte(content)))
 	if r.remoteLockFields {
 		return applyRemoteLockFields(ctx, r.repoPath, path, normalized)
 	}
-	return normalized
+	return normalized, nil
 }
 
 // Resolve handles each conflicted path in order. The first path that cannot be resolved
@@ -144,8 +149,10 @@ func (r *yamlMergeResolver) resolveOne(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	final := spliceConflictRegions(lines, regions, replacements)
-	final = r.finalContent(ctx, path, final)
+	final, err := r.finalContent(ctx, path, spliceConflictRegions(lines, regions, replacements))
+	if err != nil {
+		return err
+	}
 
 	// #nosec G703 -- path validated by safePath
 	if err := os.WriteFile(abs, []byte(final), 0o600); err != nil {
@@ -1162,8 +1169,14 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 	replacements = append(replacements, scalarReplacements...)
 	replacements = append(replacements, bodyReplacements(bodyRegions)...)
 
-	final := spliceConflictRegions(lines, conflictRegions, replacements)
-	final = r.finalContent(ctx, path, final)
+	final, err := r.finalContent(
+		ctx,
+		path,
+		spliceConflictRegions(lines, conflictRegions, replacements),
+	)
+	if err != nil {
+		return true, err
+	}
 
 	select {
 	case <-ctx.Done():
