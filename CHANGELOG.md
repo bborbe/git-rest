@@ -17,6 +17,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 - perf: read the whole live folder through one `git cat-file --batch` process on a lock-index full read and log the read duration, so the first check after a restart no longer holds the repository mutex for minutes
 - feat: record the four-part push metric (lock wait, git run, bytes sent, reply) with `cluster` and `branch` labels for every push, and count lock-attempt outcomes in `git_rest_lock_attempts_total` by result (`won`, `rejected`, `held`, `exhausted`, `lost_reply`)
 
+## v0.50.1
+
+- docs: link the end-to-end task overview in the README instead of the old system map
+
 ## v0.50.0
 
 - feat: helm chart 0.1.9 adds top-level `cluster` (renders `CLUSTER`) and per-vault `lockEnabled` (renders `LOCK_ENABLED=true` only when set; default off renders no new env)
