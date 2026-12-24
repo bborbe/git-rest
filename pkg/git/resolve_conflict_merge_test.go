@@ -111,6 +111,16 @@ func (u *unsafeTestMetrics) IncRefRequest(_, _ string) {}
 
 func (u *unsafeTestMetrics) IncPushRetry() {}
 
+func (u *unsafeTestMetrics) ObservePushLockWait(_, _ string, _ float64) {}
+
+func (u *unsafeTestMetrics) ObservePushGitRun(_, _ string, _ float64) {}
+
+func (u *unsafeTestMetrics) ObservePushBytesSent(_, _ string, _ float64) {}
+
+func (u *unsafeTestMetrics) ObservePushReply(_, _ string, _ float64) {}
+
+func (u *unsafeTestMetrics) IncLockAttempt(_, _, _ string) {}
+
 func (u *unsafeTestMetrics) IncWriteFlush(_ string) {}
 
 func (u *unsafeTestMetrics) IncWriteCoalesced() {}

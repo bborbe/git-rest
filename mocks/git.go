@@ -218,6 +218,20 @@ type FakeGit struct {
 		result1 []byte
 		result2 error
 	}
+	ReadLockStub        func(context.Context, string) (git.LockState, error)
+	readLockMutex       sync.RWMutex
+	readLockArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	readLockReturns struct {
+		result1 git.LockState
+		result2 error
+	}
+	readLockReturnsOnCall map[int]struct {
+		result1 git.LockState
+		result2 error
+	}
 	RecoverPendingWritesStub        func(context.Context) error
 	recoverPendingWritesMutex       sync.RWMutex
 	recoverPendingWritesArgsForCall []struct {
@@ -228,6 +242,21 @@ type FakeGit struct {
 	}
 	recoverPendingWritesReturnsOnCall map[int]struct {
 		result1 error
+	}
+	ReleaseLockStub        func(context.Context, string, string) (git.LockReleaseResult, error)
+	releaseLockMutex       sync.RWMutex
+	releaseLockArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 string
+	}
+	releaseLockReturns struct {
+		result1 git.LockReleaseResult
+		result2 error
+	}
+	releaseLockReturnsOnCall map[int]struct {
+		result1 git.LockReleaseResult
+		result2 error
 	}
 	StatusStub        func(context.Context) (git.Status, error)
 	statusMutex       sync.RWMutex
@@ -240,6 +269,21 @@ type FakeGit struct {
 	}
 	statusReturnsOnCall map[int]struct {
 		result1 git.Status
+		result2 error
+	}
+	TakeLockStub        func(context.Context, string, git.LockRequest) (git.LockResult, error)
+	takeLockMutex       sync.RWMutex
+	takeLockArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 git.LockRequest
+	}
+	takeLockReturns struct {
+		result1 git.LockResult
+		result2 error
+	}
+	takeLockReturnsOnCall map[int]struct {
+		result1 git.LockResult
 		result2 error
 	}
 	WriteFileStub        func(context.Context, string, []byte) error
@@ -1335,6 +1379,71 @@ func (fake *FakeGit) ReadFileReturnsOnCall(i int, result1 []byte, result2 error)
 	}{result1, result2}
 }
 
+func (fake *FakeGit) ReadLock(arg1 context.Context, arg2 string) (git.LockState, error) {
+	fake.readLockMutex.Lock()
+	ret, specificReturn := fake.readLockReturnsOnCall[len(fake.readLockArgsForCall)]
+	fake.readLockArgsForCall = append(fake.readLockArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.ReadLockStub
+	fakeReturns := fake.readLockReturns
+	fake.recordInvocation("ReadLock", []interface{}{arg1, arg2})
+	fake.readLockMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeGit) ReadLockCallCount() int {
+	fake.readLockMutex.RLock()
+	defer fake.readLockMutex.RUnlock()
+	return len(fake.readLockArgsForCall)
+}
+
+func (fake *FakeGit) ReadLockCalls(stub func(context.Context, string) (git.LockState, error)) {
+	fake.readLockMutex.Lock()
+	defer fake.readLockMutex.Unlock()
+	fake.ReadLockStub = stub
+}
+
+func (fake *FakeGit) ReadLockArgsForCall(i int) (context.Context, string) {
+	fake.readLockMutex.RLock()
+	defer fake.readLockMutex.RUnlock()
+	argsForCall := fake.readLockArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeGit) ReadLockReturns(result1 git.LockState, result2 error) {
+	fake.readLockMutex.Lock()
+	defer fake.readLockMutex.Unlock()
+	fake.ReadLockStub = nil
+	fake.readLockReturns = struct {
+		result1 git.LockState
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) ReadLockReturnsOnCall(i int, result1 git.LockState, result2 error) {
+	fake.readLockMutex.Lock()
+	defer fake.readLockMutex.Unlock()
+	fake.ReadLockStub = nil
+	if fake.readLockReturnsOnCall == nil {
+		fake.readLockReturnsOnCall = make(map[int]struct {
+			result1 git.LockState
+			result2 error
+		})
+	}
+	fake.readLockReturnsOnCall[i] = struct {
+		result1 git.LockState
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *FakeGit) RecoverPendingWrites(arg1 context.Context) error {
 	fake.recoverPendingWritesMutex.Lock()
 	ret, specificReturn := fake.recoverPendingWritesReturnsOnCall[len(fake.recoverPendingWritesArgsForCall)]
@@ -1394,6 +1503,72 @@ func (fake *FakeGit) RecoverPendingWritesReturnsOnCall(i int, result1 error) {
 	fake.recoverPendingWritesReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *FakeGit) ReleaseLock(arg1 context.Context, arg2 string, arg3 string) (git.LockReleaseResult, error) {
+	fake.releaseLockMutex.Lock()
+	ret, specificReturn := fake.releaseLockReturnsOnCall[len(fake.releaseLockArgsForCall)]
+	fake.releaseLockArgsForCall = append(fake.releaseLockArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.ReleaseLockStub
+	fakeReturns := fake.releaseLockReturns
+	fake.recordInvocation("ReleaseLock", []interface{}{arg1, arg2, arg3})
+	fake.releaseLockMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeGit) ReleaseLockCallCount() int {
+	fake.releaseLockMutex.RLock()
+	defer fake.releaseLockMutex.RUnlock()
+	return len(fake.releaseLockArgsForCall)
+}
+
+func (fake *FakeGit) ReleaseLockCalls(stub func(context.Context, string, string) (git.LockReleaseResult, error)) {
+	fake.releaseLockMutex.Lock()
+	defer fake.releaseLockMutex.Unlock()
+	fake.ReleaseLockStub = stub
+}
+
+func (fake *FakeGit) ReleaseLockArgsForCall(i int) (context.Context, string, string) {
+	fake.releaseLockMutex.RLock()
+	defer fake.releaseLockMutex.RUnlock()
+	argsForCall := fake.releaseLockArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeGit) ReleaseLockReturns(result1 git.LockReleaseResult, result2 error) {
+	fake.releaseLockMutex.Lock()
+	defer fake.releaseLockMutex.Unlock()
+	fake.ReleaseLockStub = nil
+	fake.releaseLockReturns = struct {
+		result1 git.LockReleaseResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) ReleaseLockReturnsOnCall(i int, result1 git.LockReleaseResult, result2 error) {
+	fake.releaseLockMutex.Lock()
+	defer fake.releaseLockMutex.Unlock()
+	fake.ReleaseLockStub = nil
+	if fake.releaseLockReturnsOnCall == nil {
+		fake.releaseLockReturnsOnCall = make(map[int]struct {
+			result1 git.LockReleaseResult
+			result2 error
+		})
+	}
+	fake.releaseLockReturnsOnCall[i] = struct {
+		result1 git.LockReleaseResult
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *FakeGit) Status(arg1 context.Context) (git.Status, error) {
@@ -1456,6 +1631,72 @@ func (fake *FakeGit) StatusReturnsOnCall(i int, result1 git.Status, result2 erro
 	}
 	fake.statusReturnsOnCall[i] = struct {
 		result1 git.Status
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) TakeLock(arg1 context.Context, arg2 string, arg3 git.LockRequest) (git.LockResult, error) {
+	fake.takeLockMutex.Lock()
+	ret, specificReturn := fake.takeLockReturnsOnCall[len(fake.takeLockArgsForCall)]
+	fake.takeLockArgsForCall = append(fake.takeLockArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 git.LockRequest
+	}{arg1, arg2, arg3})
+	stub := fake.TakeLockStub
+	fakeReturns := fake.takeLockReturns
+	fake.recordInvocation("TakeLock", []interface{}{arg1, arg2, arg3})
+	fake.takeLockMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeGit) TakeLockCallCount() int {
+	fake.takeLockMutex.RLock()
+	defer fake.takeLockMutex.RUnlock()
+	return len(fake.takeLockArgsForCall)
+}
+
+func (fake *FakeGit) TakeLockCalls(stub func(context.Context, string, git.LockRequest) (git.LockResult, error)) {
+	fake.takeLockMutex.Lock()
+	defer fake.takeLockMutex.Unlock()
+	fake.TakeLockStub = stub
+}
+
+func (fake *FakeGit) TakeLockArgsForCall(i int) (context.Context, string, git.LockRequest) {
+	fake.takeLockMutex.RLock()
+	defer fake.takeLockMutex.RUnlock()
+	argsForCall := fake.takeLockArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeGit) TakeLockReturns(result1 git.LockResult, result2 error) {
+	fake.takeLockMutex.Lock()
+	defer fake.takeLockMutex.Unlock()
+	fake.TakeLockStub = nil
+	fake.takeLockReturns = struct {
+		result1 git.LockResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) TakeLockReturnsOnCall(i int, result1 git.LockResult, result2 error) {
+	fake.takeLockMutex.Lock()
+	defer fake.takeLockMutex.Unlock()
+	fake.TakeLockStub = nil
+	if fake.takeLockReturnsOnCall == nil {
+		fake.takeLockReturnsOnCall = make(map[int]struct {
+			result1 git.LockResult
+			result2 error
+		})
+	}
+	fake.takeLockReturnsOnCall[i] = struct {
+		result1 git.LockResult
 		result2 error
 	}{result1, result2}
 }

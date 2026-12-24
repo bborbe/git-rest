@@ -49,7 +49,7 @@ func TestRunCmdKillsSSHTransportGrandchild(t *testing.T) {
 	}
 	t.Setenv("GIT_SSH_COMMAND", scriptPath)
 
-	g := &git{}
+	g := newTestGit()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	// The error is expected: the push cannot complete against the fake

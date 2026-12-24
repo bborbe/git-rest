@@ -18,6 +18,10 @@ import (
 
 const maxBodyBytes = 10 * 1024 * 1024
 
+// ErrorCodeLockFieldsReadonly is the JSON error code returned when an ordinary
+// write tries to set, change or remove a lock_* frontmatter field.
+const ErrorCodeLockFieldsReadonly = "LOCK_FIELDS_READONLY"
+
 // NewFilesPostHandler returns a WithError handler that writes a file to the git repository.
 // When the request carries ?create_only=1, the write is create-only: an already-occupied
 // path returns 409 Conflict instead of overwriting the existing file.
@@ -55,6 +59,13 @@ func mapWriteFileError(ctx context.Context, err error) error {
 	}
 	if errors.Is(err, git.ErrMissingFrontmatter) {
 		return libhttp.WrapWithStatusCode(err, http.StatusUnprocessableEntity)
+	}
+	if errors.Is(err, git.ErrLockFieldsReadonly) {
+		return libhttp.WrapWithCode(
+			err,
+			ErrorCodeLockFieldsReadonly,
+			http.StatusUnprocessableEntity,
+		)
 	}
 	return errors.Wrap(ctx, err, "write file")
 }

@@ -119,22 +119,26 @@ func NewVaultAPIMergeResolver(
 	client VaultAPIMergeClient,
 	fallback ConflictResolver,
 	m metrics.Metrics,
+	options ...ResolverOption,
 ) ConflictResolver {
+	opts := newResolverOptions(options...)
 	return &vaultAPIMergeResolver{
-		repoPath:  repoPath,
-		client:    client,
-		fallback:  fallback,
-		metrics:   m,
-		sideTimes: gitMergeSideTimes(repoPath),
+		repoPath:         repoPath,
+		client:           client,
+		fallback:         fallback,
+		metrics:          m,
+		sideTimes:        gitMergeSideTimes(repoPath),
+		remoteLockFields: opts.remoteLockFields,
 	}
 }
 
 type vaultAPIMergeResolver struct {
-	repoPath  string
-	client    VaultAPIMergeClient
-	fallback  ConflictResolver
-	metrics   metrics.Metrics
-	sideTimes func(ctx context.Context) (ours int64, theirs int64, err error)
+	repoPath         string
+	client           VaultAPIMergeClient
+	fallback         ConflictResolver
+	metrics          metrics.Metrics
+	sideTimes        func(ctx context.Context) (ours int64, theirs int64, err error)
+	remoteLockFields bool
 }
 
 // Resolve handles each conflicted path independently. A path vault-api cannot
@@ -213,7 +217,20 @@ func (r *vaultAPIMergeResolver) resolveOne(ctx context.Context, path string) err
 			metrics.QuarantineCauseEmptyContent,
 		)
 	}
-	if err := r.writeMerged(path, result.Content); err != nil {
+	content := result.Content
+	if r.remoteLockFields {
+		locked, lockErr := applyRemoteLockFields(ctx, r.repoPath, path, content)
+		if lockErr != nil {
+			glog.Warningf(
+				"vault-api-merge-resolver: %q apply remote lock fields failed: %v",
+				path,
+				lockErr,
+			)
+			return lockErr
+		}
+		content = locked
+	}
+	if err := r.writeMerged(path, content); err != nil {
 		r.metrics.IncResolverFailure(resolverFailureWrite)
 		glog.Warningf("vault-api-merge-resolver: write %q failed: %v, falling back", path, err)
 		return r.fallback.Resolve(ctx, []string{path})

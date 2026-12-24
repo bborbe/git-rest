@@ -20,9 +20,10 @@ func TestSuite(t *testing.T) {
 	format.TruncatedDiff = false
 	RegisterFailHandler(Fail)
 	suiteConfig, reporterConfig := GinkgoConfiguration()
-	// The suite has grown to 121 real-git specs; at 120s it ran only 63 of them
-	// on a local run before the deadline. 300s restores headroom without hiding
-	// a genuine hang.
-	suiteConfig.Timeout = 300 * time.Second
+	// The suite has grown to 275 real-git specs; at 300s it ran only 253 of them
+	// on a loaded machine before the deadline (and 121 specs at 120s earlier).
+	// 900s restores headroom without hiding a genuine hang; make test still
+	// bounds the package at 20m.
+	suiteConfig.Timeout = 900 * time.Second
 	RunSpecs(t, "Git Test Suite", suiteConfig, reporterConfig)
 }

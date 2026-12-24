@@ -79,6 +79,7 @@ func claimRouter(gitClient git.Git, repoPath, secret string) http.Handler {
 		metrics.NewMetrics(),
 		repoPath,
 		secret,
+		false,
 	)
 }
 

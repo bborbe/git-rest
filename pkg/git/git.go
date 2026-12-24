@@ -198,6 +198,15 @@ type Git interface {
 	// RecoverPendingWrites commits and pushes paths left staged in the index by a
 	// crash, before the HTTP server starts serving. A no-op when nothing is staged.
 	RecoverPendingWrites(ctx context.Context) error
+	// TakeLock takes a lock on a task file by committing the five lock fields on
+	// the fetched remote head and pushing without force.
+	TakeLock(ctx context.Context, path string, request LockRequest) (LockResult, error)
+	// ReleaseLock removes the five lock fields from a task file when its lock_id
+	// matches the given lockID, pushing one commit without force.
+	ReleaseLock(ctx context.Context, path string, lockID string) (LockReleaseResult, error)
+	// ReadLock fetches the served branch and returns the lock state of the task
+	// file at the fetched remote head.
+	ReadLock(ctx context.Context, path string) (LockState, error)
 }
 
 // CoalesceConfig controls write coalescing. Enabled=false restores the
@@ -225,6 +234,16 @@ type GitOptions struct {
 	// outlives the pull budget can still converge. Zero uses the default
 	// defaultFlushTimeout.
 	FlushTimeout libtime.Duration
+	// LockEnabled enables the task-file lock endpoints and lock code path.
+	LockEnabled bool
+	// LockFetchTimeout bounds the lock path's fetch of the served branch. Zero
+	// uses the default defaultLockFetchTimeout.
+	LockFetchTimeout libtime.Duration
+	// Cluster is the cluster label for the push and lock-attempt metrics.
+	Cluster string
+	// lockBackoff overrides the lock-path retry backoff. Test-only; nil uses
+	// pushBackoff.
+	lockBackoff func(attempt int) time.Duration
 }
 
 // GitOption modifies GitOptions.
@@ -262,6 +281,29 @@ func WithFlushTimeout(timeout libtime.Duration) GitOption {
 	}
 }
 
+// WithLockEnabled enables or disables the task-file lock endpoints and lock
+// code path. The lock path is off by default.
+func WithLockEnabled(enabled bool) GitOption {
+	return func(opts *GitOptions) {
+		opts.LockEnabled = enabled
+	}
+}
+
+// WithLockFetchTimeout sets the timeout for the lock path's git fetch of the
+// served branch. Zero uses the default defaultLockFetchTimeout.
+func WithLockFetchTimeout(timeout libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.LockFetchTimeout = timeout
+	}
+}
+
+// WithCluster sets the cluster label for the push and lock-attempt metrics.
+func WithCluster(cluster string) GitOption {
+	return func(opts *GitOptions) {
+		opts.Cluster = cluster
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -287,6 +329,11 @@ func New(
 		pullInterval:          gitOptions.ClaimMirrorPullInterval,
 		claimPushTimeout:      gitOptions.ClaimPushTimeout,
 		flushTimeout:          gitOptions.FlushTimeout,
+		lockEnabled:           gitOptions.LockEnabled,
+		lockFetchTimeout:      gitOptions.LockFetchTimeout,
+		cluster:               gitOptions.Cluster,
+		lockBackoff:           gitOptions.lockBackoff,
+		lockIndex:             newLockIndex(),
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -301,8 +348,10 @@ type pendingWrite struct {
 }
 
 type git struct {
-	repoPath              string
-	mu                    sync.Mutex
+	repoPath string
+	// mu is the repository mutex. The lock path takes it as a priority waiter so
+	// a lock commit and push never wait behind a queued ordinary-write flush.
+	mu                    repoMutex
 	metrics               metrics.Metrics
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sshKeyPath            SSHKeyPath
@@ -313,6 +362,18 @@ type git struct {
 	pullInterval          libtime.Duration
 	claimPushTimeout      libtime.Duration
 	flushTimeout          libtime.Duration
+	lockEnabled           bool
+	lockFetchTimeout      libtime.Duration
+	cluster               string
+	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
+	lockBackoff func(attempt int) time.Duration
+	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
+	// guards the folder map; production callers hold g.mu.
+	lockIndex *lockIndex
+	// remoteHeadMu guards lastRemoteHead, the served branch head recorded after
+	// every successful fetch of the served branch and every successful lock push.
+	remoteHeadMu   sync.Mutex
+	lastRemoteHead string
 	// flushMu guards flushDone. flushDone is non-nil while a background flush is
 	// in flight and is closed when that flush has finished.
 	flushMu            sync.Mutex
@@ -529,7 +590,7 @@ func (g *git) pushWithRetry(ctx context.Context, upstream string) error {
 		default:
 		}
 		start := g.currentDateTimeGetter.Now()
-		out, err := g.runCmdRaw(ctx, g.repoPath, args...)
+		out, err := g.runPushOnce(ctx, args...)
 		g.metrics.ObserveGitOperation("push", time.Since(time.Time(start)).Seconds())
 		if err == nil {
 			if attempt > 1 {
@@ -571,6 +632,7 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 	if err := g.runCmd(ctx, g.repoPath, "fetch"); err != nil {
 		return errors.Wrap(ctx, err, "fetch before push retry")
 	}
+	g.recordFetchedServedHead(ctx, upstream)
 	mergeOut, mergeErr, rescueErr := g.mergeWithDirtyTreeRescue(ctx, upstream)
 	if rescueErr != nil {
 		return errors.Wrap(ctx, rescueErr, "merge after dirty-tree rescue failed")
@@ -824,6 +886,7 @@ func isUnderConflictsDir(path string) bool {
 // enabled a background flusher commits and pushes the staged content; otherwise
 // it commits and pushes synchronously before returning.
 func (g *git) WriteFile(ctx context.Context, path string, content []byte) error {
+	ctx, _ = withPushTiming(ctx)
 	start := g.currentDateTimeGetter.Now()
 	defer func() {
 		g.metrics.ObserveGitOperation("write_file", time.Since(time.Time(start)).Seconds())
@@ -855,6 +918,7 @@ func (g *git) WriteFile(ctx context.Context, path string, content []byte) error 
 // never be overwritten, which is the guarantee idempotent publishers rely on
 // instead of a separate pre-write read.
 func (g *git) WriteFileIfAbsent(ctx context.Context, path string, content []byte) error {
+	ctx, _ = withPushTiming(ctx)
 	start := g.currentDateTimeGetter.Now()
 	defer func() {
 		g.metrics.ObserveGitOperation("write_file", time.Since(time.Time(start)).Seconds())
@@ -908,6 +972,15 @@ func (g *git) writeFileLocked(
 			"refusing to overwrite %s without frontmatter",
 			path,
 		)
+	}
+
+	// Refuse an ordinary write that would set, change or remove a lock_* field
+	// relative to both the file on disk and the last fetched remote head. This
+	// runs before any filesystem mutation, so a refused write leaves the file
+	// byte-identical.
+	if err := g.guardLockFields(ctx, path, content, fileExists); err != nil {
+		g.metrics.IncGitOperationError("write_file")
+		return err
 	}
 
 	// Capture the on-disk state before mutating anything, so a later failure can
@@ -1126,26 +1199,37 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 	g.metrics.SetWritePending(len(g.pending))
 }
 
-// lockWithContext acquires g.mu unless ctx ends first. Every repository
-// operation serializes on g.mu, and a background flush holds it for up to
-// flushTimeout, so a caller with a deadline — an HTTP request, the SIGTERM
-// shutdown flush — waits only until its context ends instead of blocking behind
-// the flush for minutes.
+// lockWithContext acquires g.mu as an ordinary waiter, honouring ctx. Every
+// repository operation serializes on g.mu, and a background flush holds it for
+// up to flushTimeout, so a caller with a deadline — an HTTP request, the
+// SIGTERM shutdown flush — waits only until its context ends instead of
+// blocking behind the flush for minutes.
 func (g *git) lockWithContext(ctx context.Context) error {
-	for {
-		if g.mu.TryLock() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
+	start := g.currentDateTimeGetter.Now()
+	if err := g.mu.Lock(ctx); err != nil {
+		return err
 	}
+	recordLockWaitForContext(ctx, time.Since(time.Time(start)))
+	return nil
+}
+
+// lockPriorityWithContextContended acquires g.mu as a priority waiter and
+// reports whether it had to wait. The lock path uses this lane so a lock
+// commit and push never wait behind a queued ordinary-write flush. The wait is
+// recorded into the context's pushTiming for the four-part push metric.
+func (g *git) lockPriorityWithContextContended(ctx context.Context) (bool, error) {
+	start := g.currentDateTimeGetter.Now()
+	contended, err := g.mu.LockPriorityWithContended(ctx)
+	if err != nil {
+		return contended, err
+	}
+	recordLockWaitForContext(ctx, time.Since(time.Time(start)))
+	return contended, nil
 }
 
 // FlushPending commits and pushes the pending write set.
 func (g *git) FlushPending(ctx context.Context) error {
+	ctx, _ = withPushTiming(ctx)
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
@@ -1155,6 +1239,7 @@ func (g *git) FlushPending(ctx context.Context) error {
 
 // FlushPendingIfDue flushes when the trailing delay or max-delay has elapsed.
 func (g *git) FlushPendingIfDue(ctx context.Context) error {
+	ctx, _ = withPushTiming(ctx)
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
@@ -1282,6 +1367,7 @@ func (g *git) flushCommitMessageLocked(paths []string) string {
 // RecoverPendingWrites commits and pushes paths left staged in the index by a
 // crash. It runs before the HTTP server starts, so it is the only writer.
 func (g *git) RecoverPendingWrites(ctx context.Context) error {
+	ctx, _ = withPushTiming(ctx)
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "recover pending writes lock")
 	}
@@ -1345,6 +1431,7 @@ func (g *git) RecoverPendingWrites(ctx context.Context) error {
 
 // DeleteFile removes a file from the repository, commits and pushes the deletion.
 func (g *git) DeleteFile(ctx context.Context, path string) error {
+	ctx, _ = withPushTiming(ctx)
 	start := g.currentDateTimeGetter.Now()
 	defer func() {
 		g.metrics.ObserveGitOperation("delete_file", time.Since(time.Time(start)).Seconds())
@@ -1547,8 +1634,10 @@ func (g *git) pullFetchSHAs(
 		g.metrics.IncGitOperationError("pull")
 		return "", "", "", errors.Wrap(ctx, e, "merge-base failed")
 	}
+	remoteSHA = strings.TrimSpace(string(remoteOut))
+	g.recordRemoteHead(remoteSHA)
 	return strings.TrimSpace(string(localOut)),
-		strings.TrimSpace(string(remoteOut)),
+		remoteSHA,
 		strings.TrimSpace(string(baseOut)),
 		nil
 }
@@ -2709,6 +2798,7 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 	g.flushDone = done
 	timeout := g.flushTimeoutOrDefault().Duration()
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	flushCtx, _ = withPushTiming(flushCtx)
 	_ = run.Run(flushCtx, func(flushCtx context.Context) error {
 		defer cancel()
 		defer func() {
@@ -2761,6 +2851,7 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 // deadline keeps running on its budget, and the next pull cycle picks up its
 // result.
 func (g *git) Pull(ctx context.Context) error {
+	ctx, _ = withPushTiming(ctx)
 	start := g.currentDateTimeGetter.Now()
 	defer func() {
 		g.metrics.ObserveGitOperation("pull", time.Since(time.Time(start)).Seconds())
@@ -3006,22 +3097,35 @@ func (g *git) rescueDirtyTree(ctx context.Context, upstream, resetRef string) er
 	}
 
 	remote := strings.SplitN(upstream, "/", 2)[0]
-	if err := g.runCmd(
+	// The rescue push runs inside Pull/retryPush while g.mu is held under the
+	// caller's timing context, so it inherits the caller's lock wait: the rescue
+	// push is part of the same lock wait and no separate timing is attached.
+	// The push metric's branch label resolves the served branch via
+	// servedBranch(ctx); the rescued ref is rescue/<ts>, not the served branch,
+	// but the served branch names the repository the rescue push ran against.
+	out, pushErr := g.runPushOnce(
 		ctx,
-		g.repoPath,
 		"push",
 		remote,
 		"refs/heads/"+branch+":refs/heads/"+branch,
-	); err != nil {
+	)
+	if pushErr != nil {
 		slog.ErrorContext(
 			ctx,
 			"rescue push failed, leaving repo for inspection",
 			"branch",
 			branch,
 			"err",
-			err.Error(),
+			pushErr.Error(),
+			"output",
+			strings.TrimSpace(string(out)),
 		)
-		return errors.Wrapf(ctx, err, "rescue push failed, leaving repo for inspection")
+		return errors.Wrapf(
+			ctx,
+			pushErr,
+			"rescue push failed, leaving repo for inspection: %s",
+			strings.TrimSpace(string(out)),
+		)
 	}
 
 	slog.InfoContext(

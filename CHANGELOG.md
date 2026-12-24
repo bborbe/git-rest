@@ -8,6 +8,15 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: add the task-file lock path (`POST`, `DELETE`, `GET /api/v1/locks/{path}`) with one-commit-on-fetched-head lock commits, mutex-free per-request read refs, a tolerant live-lock sibling scan, and per-attempt repository mutex and clock handling
+- feat: add the ordinary-write lock-field guard (`422`, `LOCK_FIELDS_READONLY`) and remote-wins lock-field conflict resolution for the YAML and vault-api merge resolvers
+- feat: keep the live-lock check in a per-folder in-memory index that does a full read only at the first check or when the old head is gone, and otherwise reads only the files changed since the last checked head
+- feat: serve lock takes and releases ahead of queued ordinary writes with a priority-aware repository mutex, so a lock commit is never batched into the coalesced pending-write flush
+- perf: read the whole live folder through one `git cat-file --batch` process on a lock-index full read and log the read duration, so the first check after a restart no longer holds the repository mutex for minutes
+- feat: record the four-part push metric (lock wait, git run, bytes sent, reply) with `cluster` and `branch` labels for every push, and count lock-attempt outcomes in `git_rest_lock_attempts_total` by result (`won`, `rejected`, `held`, `exhausted`, `lost_reply`)
+
 ## v0.50.1
 
 - docs: link the end-to-end task overview in the README instead of the old system map

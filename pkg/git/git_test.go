@@ -71,6 +71,16 @@ func (n *noopMetrics) IncRefRequest(_, _ string) {}
 
 func (n *noopMetrics) IncPushRetry() {}
 
+func (n *noopMetrics) ObservePushLockWait(_, _ string, _ float64) {}
+
+func (n *noopMetrics) ObservePushGitRun(_, _ string, _ float64) {}
+
+func (n *noopMetrics) ObservePushBytesSent(_, _ string, _ float64) {}
+
+func (n *noopMetrics) ObservePushReply(_, _ string, _ float64) {}
+
+func (n *noopMetrics) IncLockAttempt(_, _, _ string) {}
+
 func (n *noopMetrics) IncWriteFlush(_ string) {}
 
 func (n *noopMetrics) IncWriteCoalesced() {}

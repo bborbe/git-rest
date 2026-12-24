@@ -74,6 +74,21 @@ func CreateRefsDeleteHandler(g git.Git, m metrics.Metrics) http.Handler {
 	)
 }
 
+// CreateLocksTakeHandler returns an http.Handler for POST /api/v1/locks/{path}.
+func CreateLocksTakeHandler(g git.Git) http.Handler {
+	return libhttp.NewJSONErrorHandler(handler.NewLocksTakeHandler(g))
+}
+
+// CreateLocksReadHandler returns an http.Handler for GET /api/v1/locks/{path}.
+func CreateLocksReadHandler(g git.Git) http.Handler {
+	return libhttp.NewJSONErrorHandler(handler.NewLocksReadHandler(g))
+}
+
+// CreateLocksReleaseHandler returns an http.Handler for DELETE /api/v1/locks/{path}.
+func CreateLocksReleaseHandler(g git.Git) http.Handler {
+	return libhttp.NewJSONErrorHandler(handler.NewLocksReleaseHandler(g))
+}
+
 // CreateHealthzHandler returns an http.Handler for GET /healthz.
 func CreateHealthzHandler() http.Handler {
 	return libhttp.NewPrintHandler("OK")

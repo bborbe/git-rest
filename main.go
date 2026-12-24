@@ -66,6 +66,9 @@ type application struct {
 	WriteCoalesce         bool              `required:"false" arg:"write-coalesce"           env:"WRITE_COALESCE"           usage:"Coalesce file writes into one commit and one push per window. false restores synchronous write-commit-push."                                                                                                            default:"true"`
 	WriteCoalesceDelay    libtime.Duration  `required:"false" arg:"write-coalesce-delay"     env:"WRITE_COALESCE_DELAY"     usage:"Flush after the pending set has been quiet for this long."                                                                                                                                                              default:"30s"`
 	WriteCoalesceMaxDelay libtime.Duration  `required:"false" arg:"write-coalesce-max-delay" env:"WRITE_COALESCE_MAX_DELAY" usage:"Flush when the oldest pending write is this old, even under continuous writes."                                                                                                                                         default:"120s"`
+	LockEnabled           bool              `required:"false" arg:"lock-enabled"             env:"LOCK_ENABLED"             usage:"Enable the task-file lock endpoints and lock code path. Default false."                                                                                                                                                 default:"false"`
+	LockFetchTimeout      libtime.Duration  `required:"false" arg:"lock-fetch-timeout"       env:"LOCK_FETCH_TIMEOUT"       usage:"Timeout for the lock path's git fetch of the served branch."                                                                                                                                                            default:"5s"`
+	Cluster               string            `required:"false" arg:"cluster"                  env:"CLUSTER"                  usage:"Cluster label for the push and lock-attempt metrics."                                                                                                                                                                   default:"unknown"`
 }
 
 func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) error {
@@ -287,7 +290,11 @@ func resolveGitSSHCommand(gitSSHCommand, sshKeyPath string) string {
 // behaviour is exactly what it was before the flag existed.
 func (a *application) selectResolver(m metrics.Metrics) git.ConflictResolver {
 	if a.VaultWrite {
-		yamlResolver := git.NewYAMLMergeResolver(a.Repo, m)
+		yamlResolver := git.NewYAMLMergeResolver(
+			a.Repo,
+			m,
+			git.WithRemoteLockFields(a.LockEnabled),
+		)
 		if a.VaultAPIURL == "" {
 			return yamlResolver
 		}
@@ -296,6 +303,7 @@ func (a *application) selectResolver(m metrics.Metrics) git.ConflictResolver {
 			git.NewHTTPVaultAPIMergeClient(a.VaultAPIURL, a.VaultAPISecret),
 			yamlResolver,
 			m,
+			git.WithRemoteLockFields(a.LockEnabled),
 		)
 	}
 	return git.NewMarkerResolver(a.Repo)
@@ -628,6 +636,9 @@ func (a *application) createGitClient(ctx context.Context) (git.Git, error) {
 		git.WithCoalesce(a.coalesceConfig()),
 		git.WithClaimMirrorPullInterval(a.PullInterval),
 		git.WithFlushTimeout(a.FlushTimeout),
+		git.WithLockEnabled(a.LockEnabled),
+		git.WithLockFetchTimeout(a.LockFetchTimeout),
+		git.WithCluster(a.Cluster),
 	)
 	if err := gitClient.ConfigureClaimMirror(ctx); err != nil {
 		slog.WarnContext(
@@ -740,6 +751,7 @@ func newRouter(
 	m metrics.Metrics,
 	repoPath string,
 	gatewaySecret string,
+	lockEnabled bool,
 ) http.Handler {
 	getH := factory.CreateFilesGetHandler(gitClient)
 	postH := factory.CreateFilesPostHandler(gitClient)
@@ -766,6 +778,14 @@ func newRouter(
 		Methods(http.MethodPut)
 	apiRouter.Handle("/refs/{key:.*}", factory.CreateRefsDeleteHandler(gitClient, m)).
 		Methods(http.MethodDelete)
+	if lockEnabled {
+		apiRouter.Handle("/locks/{path:.*}", factory.CreateLocksTakeHandler(gitClient)).
+			Methods(http.MethodPost)
+		apiRouter.Handle("/locks/{path:.*}", factory.CreateLocksReadHandler(gitClient)).
+			Methods(http.MethodGet)
+		apiRouter.Handle("/locks/{path:.*}", factory.CreateLocksReleaseHandler(gitClient)).
+			Methods(http.MethodDelete)
+	}
 
 	// Probe routes — always unauthenticated (kubelet + Prometheus have no secret).
 	router.Handle("/healthz", healthzH)
@@ -790,7 +810,7 @@ func (a *application) createHTTPServer(
 			a.Listen,
 			factory.CreateMetricsMiddleware(
 				m,
-				newRouter(ctx, gitClient, m, repoPath, a.GatewaySecret),
+				newRouter(ctx, gitClient, m, repoPath, a.GatewaySecret, a.LockEnabled),
 			),
 			func(o *libhttp.ServerOptions) {
 				o.ReadTimeout = 60 * time.Second

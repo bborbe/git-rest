@@ -141,6 +141,71 @@ var PushRetriesTotal = prometheus.NewCounter(prometheus.CounterOpts{
 	Help: "Total push retries after a non-fast-forward rejection.",
 })
 
+// PushLockWaitSeconds is the time a push waited for the repository lock before
+// the push started.
+var PushLockWaitSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "git_rest_push_lock_wait_seconds",
+	Help:    "Time a push waited for the repository lock before the push started.",
+	Buckets: gitOperationBuckets,
+}, []string{"cluster", "branch"})
+
+// PushGitRunSeconds is the duration of the git push subprocess.
+var PushGitRunSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "git_rest_push_git_run_seconds",
+	Help:    "Duration of the git push subprocess.",
+	Buckets: gitOperationBuckets,
+}, []string{"cluster", "branch"})
+
+// PushBytesSent is the size of the pushed pack in bytes.
+var PushBytesSent = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "git_rest_push_bytes_sent",
+	Help:    "Size of the pushed pack in bytes.",
+	Buckets: prometheus.ExponentialBuckets(1024, 2, 20),
+}, []string{"cluster", "branch"})
+
+// PushReplySeconds is the time from the request reaching the remote to the
+// ref-update answer, a sub-interval of git run.
+var PushReplySeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "git_rest_push_reply_seconds",
+	Help:    "Time from the request reaching the remote to the ref-update answer.",
+	Buckets: gitOperationBuckets,
+}, []string{"cluster", "branch"})
+
+// LockAttemptResult is the closed set of lock-attempt outcomes counted by
+// git_rest_lock_attempts_total.
+type LockAttemptResult string
+
+const (
+	// LockAttemptResultWon is a lock taken (including the idempotent own-lock path).
+	LockAttemptResultWon LockAttemptResult = "won"
+	// LockAttemptResultRejected is a push rejected by the remote.
+	LockAttemptResultRejected LockAttemptResult = "rejected"
+	// LockAttemptResultHeld is a take blocked by another live lock.
+	LockAttemptResultHeld LockAttemptResult = "held"
+	// LockAttemptResultExhausted is a take that used up its attempts without a lock.
+	LockAttemptResultExhausted LockAttemptResult = "exhausted"
+	// LockAttemptResultLostReply is a push reply lost and resolved by checking the remote.
+	LockAttemptResultLostReply LockAttemptResult = "lost_reply"
+)
+
+// AvailableLockAttemptResults lists every result the lock-attempt counter
+// accepts. init() ranges over it to pre-initialise the series and tests range
+// over it to assert the full set. Keep it in sync with the constants above.
+var AvailableLockAttemptResults = []LockAttemptResult{
+	LockAttemptResultWon,
+	LockAttemptResultRejected,
+	LockAttemptResultHeld,
+	LockAttemptResultExhausted,
+	LockAttemptResultLostReply,
+}
+
+// LockAttemptsTotal counts lock-attempt outcomes by result: won, rejected,
+// held, exhausted, lost_reply.
+var LockAttemptsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "git_rest_lock_attempts_total",
+	Help: "Total lock-attempt outcomes by result (won, rejected, held, exhausted, lost_reply).",
+}, []string{"cluster", "branch", "result"})
+
 // WriteFlushesTotal counts coalesced flush attempts by outcome ("ok" or "error").
 var WriteFlushesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "git_rest_write_flushes_total",
@@ -190,6 +255,11 @@ func init() {
 		BodyMergedTotal,
 		RefRequestsTotal,
 		PushRetriesTotal,
+		PushLockWaitSeconds,
+		PushGitRunSeconds,
+		PushBytesSent,
+		PushReplySeconds,
+		LockAttemptsTotal,
 		WriteFlushesTotal,
 		WriteCoalescedTotal,
 		WritePending,
@@ -271,6 +341,20 @@ func init() {
 	}
 	// Only PUT carries a body, so 413 (body too large) is a put-only result.
 	RefRequestsTotal.WithLabelValues("put", "413").Add(0)
+	preInitPushMetrics()
+}
+
+// preInitPushMetrics pre-initialises the push-metric label sets known at init
+// time. cluster and branch are runtime values, so the unknown/unknown series
+// is created here and real series appear on the first push.
+func preInitPushMetrics() {
+	PushLockWaitSeconds.WithLabelValues("unknown", "unknown")
+	PushGitRunSeconds.WithLabelValues("unknown", "unknown")
+	PushBytesSent.WithLabelValues("unknown", "unknown")
+	PushReplySeconds.WithLabelValues("unknown", "unknown")
+	for _, result := range AvailableLockAttemptResults {
+		LockAttemptsTotal.WithLabelValues("unknown", "unknown", string(result)).Add(0)
+	}
 }
 
 // Metrics records git operation instrumentation.
@@ -318,6 +402,18 @@ type Metrics interface {
 	// IncPushRetry records one push retry performed after a non-fast-forward
 	// rejection. The first push attempt is never counted.
 	IncPushRetry()
+	// ObservePushLockWait records the time a push waited for the repository lock.
+	ObservePushLockWait(cluster, branch string, seconds float64)
+	// ObservePushGitRun records the duration of the git push subprocess.
+	ObservePushGitRun(cluster, branch string, seconds float64)
+	// ObservePushBytesSent records the size of the pushed pack in bytes.
+	ObservePushBytesSent(cluster, branch string, bytes float64)
+	// ObservePushReply records the time from the request reaching the remote to
+	// the ref-update answer.
+	ObservePushReply(cluster, branch string, seconds float64)
+	// IncLockAttempt records one lock-attempt outcome. result is one of won,
+	// rejected, held, exhausted, lost_reply.
+	IncLockAttempt(cluster, branch, result string)
 	// IncWriteFlush records one coalesced flush attempt. outcome is "ok" or "error".
 	IncWriteFlush(outcome string)
 	// IncWriteCoalesced records one file write absorbed into a coalesced batch.
@@ -393,6 +489,26 @@ func (p *prometheusMetrics) IncRefRequest(op, result string) {
 
 func (p *prometheusMetrics) IncPushRetry() {
 	PushRetriesTotal.Inc()
+}
+
+func (p *prometheusMetrics) ObservePushLockWait(cluster, branch string, seconds float64) {
+	PushLockWaitSeconds.WithLabelValues(cluster, branch).Observe(seconds)
+}
+
+func (p *prometheusMetrics) ObservePushGitRun(cluster, branch string, seconds float64) {
+	PushGitRunSeconds.WithLabelValues(cluster, branch).Observe(seconds)
+}
+
+func (p *prometheusMetrics) ObservePushBytesSent(cluster, branch string, bytes float64) {
+	PushBytesSent.WithLabelValues(cluster, branch).Observe(bytes)
+}
+
+func (p *prometheusMetrics) ObservePushReply(cluster, branch string, seconds float64) {
+	PushReplySeconds.WithLabelValues(cluster, branch).Observe(seconds)
+}
+
+func (p *prometheusMetrics) IncLockAttempt(cluster, branch, result string) {
+	LockAttemptsTotal.WithLabelValues(cluster, branch, result).Inc()
 }
 
 func (p *prometheusMetrics) IncWriteFlush(outcome string) {

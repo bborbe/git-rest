@@ -31,7 +31,7 @@ const (
 )
 
 // mustGit runs git in dir and fails the test on a non-zero exit.
-func mustGit(t *testing.T, dir string, args ...string) string {
+func mustGit(t ginkgoTestT, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -86,7 +86,7 @@ func newClaimFixture(t *testing.T) *claimFixture {
 	}
 }
 
-func configureClaimIdentity(t *testing.T, dir string) {
+func configureClaimIdentity(t ginkgoTestT, dir string) {
 	t.Helper()
 	mustGit(t, dir, "config", "user.name", "Claim User")
 	mustGit(t, dir, "config", "user.email", "claim@example.com")
@@ -1042,12 +1042,12 @@ func TestClaimListFailureObservesLsRemote(t *testing.T) {
 	}
 }
 
-// installSlowClaimPreReceiveHook installs a pre-receive hook on the bare origin
-// that touches marker, sleeps two seconds, then accepts the push. The marker
+// installClaimPreReceiveHook installs a pre-receive hook on the bare origin
+// that touches marker, sleeps sleepSeconds, then accepts the push. The marker
 // proves the push reached the origin while the hook is still holding it open.
 // The hook is paired with core.hooksPath hooks because a global core.hooksPath
 // would otherwise override $GIT_DIR/hooks.
-func installSlowClaimPreReceiveHook(t *testing.T, bare string) string {
+func installClaimPreReceiveHook(t *testing.T, bare string, sleepSeconds int) string {
 	t.Helper()
 	marker := filepath.Join(bare, "slow-claim-hook.marker")
 	hooksDir := filepath.Join(bare, "hooks")
@@ -1056,13 +1056,19 @@ func installSlowClaimPreReceiveHook(t *testing.T, bare string) string {
 	}
 	hook := "#!/bin/sh\n" +
 		"touch " + shellQuote(marker) + "\n" +
-		"sleep 2\n" +
+		"sleep " + fmt.Sprintf("%d", sleepSeconds) + "\n" +
 		"exit 0\n"
 	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(hook), 0o755); err != nil {
 		t.Fatalf("write pre-receive hook: %v", err)
 	}
 	mustGit(t, bare, "config", "core.hooksPath", "hooks")
 	return marker
+}
+
+// installSlowClaimPreReceiveHook installs the two-second slow pre-receive hook.
+func installSlowClaimPreReceiveHook(t *testing.T, bare string) string {
+	t.Helper()
+	return installClaimPreReceiveHook(t, bare, 2)
 }
 
 // cancelWhenMarkerAppears cancels cancel as soon as marker exists, polling for
@@ -1141,14 +1147,17 @@ func TestClaimDeleteSurvivesCallerCancel(t *testing.T) {
 
 func TestClaimPushTimeoutIsEnforced(t *testing.T) {
 	fixture := newClaimFixture(t)
-	marker := installSlowClaimPreReceiveHook(t, fixture.bare)
+	// The hook sleeps 20s so the 5s budget is reached only after the push has
+	// reached the origin even on a loaded machine; a 300ms budget was shorter
+	// than a git push start under load and failed before the hook ran.
+	marker := installClaimPreReceiveHook(t, fixture.bare, 20)
 	client := git.New(
 		fixture.cloneA,
 		&noopMetrics{},
 		libtime.NewCurrentDateTime(),
 		"",
 		nil,
-		git.WithClaimPushTimeout(libtime.Duration(300*time.Millisecond)),
+		git.WithClaimPushTimeout(libtime.Duration(5*time.Second)),
 	)
 	key := "claims/task/t-42"
 
@@ -1159,13 +1168,23 @@ func TestClaimPushTimeoutIsEnforced(t *testing.T) {
 		LeaseUntil: claimLeaseUntil,
 	})
 	if err == nil {
-		t.Fatal("PutClaimRef with a 300ms budget: expected an error")
+		t.Fatal("PutClaimRef with a 5s budget: expected an error")
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("PutClaimRef took %v, expected the 300ms budget to bound it", elapsed)
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf(
+			"PutClaimRef took %v, expected the 5s budget to bound it well below the 20s hook sleep",
+			elapsed,
+		)
 	}
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("slow-hook marker missing: the push did not reach the origin: %v", statErr)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slow-hook marker missing: the push did not reach the origin")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if !originRefAbsent(t, fixture.bare, "refs/"+key) {
 		t.Fatalf("origin ref present despite the budget killing the push")
