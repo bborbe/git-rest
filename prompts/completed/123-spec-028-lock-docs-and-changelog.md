@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Added docs/locks.md and documented the lock endpoints, flags, metrics and changelog entry across docs/api.md, README.md, docs/deployment.md and CHANGELOG.md.
+execution_id: 4e3ff782-f253-59bb-8190-b06c9cb8474e-exec-123-spec-028-lock-docs-and-changelog
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:15Z"
+started: "2026-12-24T12:15:20Z"
+completed: "2026-12-24T12:20:40Z"
 ---
 
 # Lock path documentation and changelog

@@ -25,6 +25,7 @@ Full system map: [recurring-task-creator/docs/system-map.md](https://github.com/
 
 - File CRUD over HTTP — `GET`, `POST`, `DELETE` on `/api/v1/files/{path}`
 - Claim refs under `refs/claims/` over HTTP — `GET /api/v1/refs`, `PUT` and `DELETE` on `/api/v1/refs/claims/{key}` with an origin-enforced compare-and-swap lease (a lost race is `409` and must not be retried)
+- Task-file lock endpoints under `/api/v1/locks/{path}` — take (`POST`), release (`DELETE`) and read (`GET`), off by default (`--lock-enabled=false`)
 - Glob-based file listing
 - Auto-clone on startup if `--git-remote-url` is set and `--repo` is empty
 - Auto-init local-only repos when no remote URL is configured
@@ -64,6 +65,9 @@ All flags can be set as environment variables.
 | `--write-coalesce` | `WRITE_COALESCE` | no | `true` | Coalesce file writes into one commit and one push per window |
 | `--write-coalesce-delay` | `WRITE_COALESCE_DELAY` | no | `30s` | Flush after the pending set has been quiet this long |
 | `--write-coalesce-max-delay` | `WRITE_COALESCE_MAX_DELAY` | no | `120s` | Flush when the oldest pending write is this old |
+| `--lock-enabled` | `LOCK_ENABLED` | no | `false` | Enable the task-file lock endpoints and lock code path; `false` answers `404` on `/api/v1/locks/*` |
+| `--lock-fetch-timeout` | `LOCK_FETCH_TIMEOUT` | no | `5s` | Timeout for the lock path's fetch of the served branch |
+| `--cluster` | `CLUSTER` | no | `unknown` | Cluster label for the push and lock-attempt metrics |
 | `--git-remote-url` | `GIT_REMOTE_URL` | no | — | Remote URL to clone on startup (omit for local-only) |
 | `--git-ssh-key` | `GIT_SSH_KEY` | no | — | Path to SSH private key for git operations |
 | `--git-user-name` | `GIT_USER_NAME` | no | — | Git author name for commits |

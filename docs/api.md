@@ -19,6 +19,9 @@ Default port: `9090` (set via `--listen`).
 | `GET` | `/api/v1/refs?prefix=claims/` | List claim refs from the local claim mirror (falls back to the origin when stale) |
 | `PUT` | `/api/v1/refs/claims/{key}` | Create or renew a claim ref (compare-and-swap) |
 | `DELETE` | `/api/v1/refs/claims/{key}?expected_sha=<sha>` | Delete a claim ref (compare-and-swap) |
+| `POST` | `/api/v1/locks/{path}` | Take a task-file lock (one commit on the fetched remote head, pushed without force) |
+| `GET` | `/api/v1/locks/{path}` | Read the lock at the fetched remote head |
+| `DELETE` | `/api/v1/locks/{path}?lock_id=<id>` | Release a task-file lock by its holder lock id |
 | `GET` | `/healthz` | Liveness probe |
 | `GET` | `/readiness` | Readiness probe (serves while the repository path is readable) |
 | `GET` | `/metrics` | Prometheus metrics |
@@ -77,6 +80,7 @@ Response: `{"ok":true}` on success.
 | `409` | `create_only=1` and the path is already occupied |
 | `413` | Request body exceeds 10 MB limit |
 | `422` | Overwrite would drop a task file's frontmatter |
+| `422` | Lock path enabled and the write sets, changes or removes a `lock_*` field relative to both disk and the last fetched remote head (`error.code` `LOCK_FIELDS_READONLY`) |
 
 Overwriting an existing file whose parent directory is `25 Tasks` or `tasks` is refused with `422` when the request body carries no `---` frontmatter block; the existing file is left untouched. New files in those directories and overwrites that keep frontmatter are written normally.
 
@@ -249,6 +253,33 @@ Response: `{"ok":true}`.
 | `400` | Invalid key or missing/invalid `expected_sha` |
 | `409` | The ref did not match `expected_sha` or was already absent; the body `error.code` is `CLAIM_CONFLICT` |
 | `500` | Origin unreachable or no origin configured |
+
+## Lock Endpoints
+
+Task-file locks are off by default; with `--lock-enabled=false` the three
+endpoints below answer `404`. The full contract — lock fields, liveness and
+skew, the live-lock index and the merge rule — is in
+[docs/locks.md](locks.md).
+
+| Method | Path | Request | Response `200` |
+|--------|------|---------|----------------|
+| `POST` | `/api/v1/locks/{path}` | `{"lock_cluster":"...","lock_job":"...","lock_id":"...","lock_valid_until":"<RFC3339>","lock_keys":["task/..."]}` | `{"lock_id":"...","lock_valid_until":"...","head_sha":"..."}` |
+| `DELETE` | `/api/v1/locks/{path}?lock_id=<id>` | query `lock_id` | `{"head_sha":"..."}` |
+| `GET` | `/api/v1/locks/{path}` | — | `{"lock_id":"...","lock_valid_until":"...","head_sha":"..."}` |
+
+The take and release endpoints commit one change on the fetched remote head and
+push it without force; a rejected push is dropped and retried up to 5 attempts.
+The read endpoint fetches the served branch bounded by `--lock-fetch-timeout`
+and returns only the lock state, never file contents.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Success (or idempotent repeat take with the same live `lock_id`) |
+| `400` | Invalid body, path or missing `lock_id` |
+| `404` | Task file absent at the fetched head |
+| `409` | `LOCK_HELD` (live lock blocks the take), `LOCK_CONFLICT` (attempts exhausted) or `LOCK_ID_MISMATCH` (release id does not match) |
+| `422` | `MISSING_FRONTMATTER` (take on a task file without a `---` block) or `LOCK_FIELDS_READONLY` (ordinary write changes a `lock_*` field) |
+| `503` | No remote, fetch failure, or unresolvable push failure |
 
 ## Healthz
 

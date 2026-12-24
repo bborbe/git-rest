@@ -226,6 +226,27 @@ Claim refs are documented in the [API reference](api.md#claim-refs). One counter
 
 Every vault with `alerts.enabled=true` also gets `VaultObsidian<Realm>BulkRefDelete`: `sum by (kubernetes_pod_name) (increase(git_rest_ref_requests_total{app="vault-obsidian-<name>",op="delete",result="200"}[5m])) > 100` for `2m`, severity `warning`. Measured baseline on `vault-obsidian-openclaw` over the 24 h ending 2026-10-26T19:45Z (289 five-minute datapoints): median 8, p95 47, max 81, zero above 100. The 2026-10-26 mass clear read 180 and 224. Only successful deletes count, so a failed attempt never fires it.
 
+### Task-file locks
+
+Task-file locks are documented in [locks.md](locks.md). Every push — ordinary
+and lock — records four separate series, each labelled `cluster` (from
+`--cluster`, default `unknown`) and `branch` (the served branch):
+
+| Series | Meaning |
+|--------|---------|
+| `git_rest_push_lock_wait_seconds{cluster,branch}` | Time a push waited for the repository mutex before it started |
+| `git_rest_push_git_run_seconds{cluster,branch}` | Duration of the `git push` subprocess |
+| `git_rest_push_bytes_sent{cluster,branch}` | Size of the pushed pack in bytes |
+| `git_rest_push_reply_seconds{cluster,branch}` | Time from the request reaching the remote to the ref-update answer |
+
+Lock-wait plus git-run equals the observed push duration (from asking for the
+repository lock to `git push` returning); the reply is a sub-interval of git
+run. Lock attempts are counted by outcome:
+
+| Series | Meaning |
+|--------|---------|
+| `git_rest_lock_attempts_total{cluster,branch,result}` | Counter over lock-attempt outcomes, `result` in `won`, `rejected`, `held`, `exhausted`, `lost_reply` |
+
 ### Quarantine backlog
 
 Quarantined files accumulate under `_conflicts/` in the served repo until an operator drains them. Two series make that visible:
