@@ -49,7 +49,7 @@ func TestLockPriorityCancelledWaiterIsNeverGranted(t *testing.T) {
 
 func assertCancelledWaiterNotGranted(t *testing.T, priority bool) {
 	t.Helper()
-	g := &git{}
+	g := newTestGit()
 	if err := g.mu.Lock(context.Background()); err != nil {
 		t.Fatalf("hold mutex: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestLockPriorityCancelAtHandoffPassesGrantToNextWaiter(t *testing.T) {
 	prev := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(prev)
 
-	g := &git{}
+	g := newTestGit()
 	if err := g.mu.Lock(context.Background()); err != nil {
 		t.Fatalf("hold mutex: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestLockPriorityCancelAtHandoffPassesGrantToNextWaiter(t *testing.T) {
 }
 
 func TestLockPriorityServedBeforeEarlierOrdinaryWaiter(t *testing.T) {
-	g := &git{}
+	g := newTestGit()
 	if err := g.mu.Lock(context.Background()); err != nil {
 		t.Fatalf("hold mutex: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestLockPriorityServedBeforeEarlierOrdinaryWaiter(t *testing.T) {
 }
 
 func TestLockPriorityTwoPriorityWaitersServeFIFO(t *testing.T) {
-	g := &git{}
+	g := newTestGit()
 	if err := g.mu.Lock(context.Background()); err != nil {
 		t.Fatalf("hold mutex: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestLockPriorityZeroValueIsUsable(t *testing.T) {
 }
 
 func TestLockPriorityWithContendedReportsWait(t *testing.T) {
-	g := &git{}
+	g := newTestGit()
 	release := HoldRepoLockForTest(g)
 
 	type outcome struct {

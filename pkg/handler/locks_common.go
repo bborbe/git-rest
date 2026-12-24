@@ -52,6 +52,13 @@ func mapLockError(ctx context.Context, err error) error {
 			http.StatusUnprocessableEntity,
 		)
 	}
+	if errors.Is(err, git.ErrLockFieldsReadonly) {
+		return libhttp.WrapWithCode(
+			err,
+			ErrorCodeLockFieldsReadonly,
+			http.StatusUnprocessableEntity,
+		)
+	}
 	if errors.Is(err, git.ErrLockIDMismatch) {
 		return libhttp.WrapWithCode(err, ErrorCodeLockIDMismatch, http.StatusConflict)
 	}

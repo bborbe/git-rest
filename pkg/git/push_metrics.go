@@ -260,6 +260,13 @@ func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = writer
 	err := cmd.Run()
 	gitRun := now().Sub(start)
+	if err != nil {
+		slog.WarnContext(ctx, "git-rest: push failed",
+			"operation", "push", "result", "error", "error", err, "duration", gitRun)
+	} else {
+		slog.InfoContext(ctx, "git-rest: push succeeded",
+			"operation", "push", "result", "ok", "duration", gitRun)
+	}
 	out, lines := writer.snapshot()
 
 	lockWait, observeLockWait := pushTimingFromContext(ctx).takeLockWait()

@@ -239,11 +239,13 @@ and lock — records four separate series, each labelled `cluster` (from
 | `git_rest_push_bytes_sent{cluster,branch}` | Size of the pushed pack in bytes |
 | `git_rest_push_reply_seconds{cluster,branch}` | Time from the request reaching the remote to the ref-update answer |
 
-`git_rest_push_bytes_sent` and `git_rest_push_reply_seconds` are parsed from git's English progress output (the push runs with `LC_ALL=C`); when the output cannot be parsed (format change, or a ref deletion that pushes no pack) they record 0 and a WARN is logged for a parse miss.
+`git_rest_push_bytes_sent` and `git_rest_push_reply_seconds` are parsed from git's English progress output (the push runs with `LC_ALL=C`); when the output cannot be parsed (format change) they record 0 and a WARN is logged. A ref deletion pushes no pack and records 0 for both without a WARN.
 
-Lock-wait plus git-run equals the observed push duration (from asking for the
-repository lock to `git push` returning); the reply is a sub-interval of git
-run. Lock attempts are counted by outcome:
+The four series are measured parts, not an exact decomposition: lock-wait ends
+when the repository mutex is acquired, git-run starts when the `git push`
+subprocess starts (the work done under the mutex between them — fetch, commit,
+commit-tree — is excluded), and the reply is a sub-interval of git run. Lock
+attempts are counted by outcome:
 
 | Series | Meaning |
 |--------|---------|

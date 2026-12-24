@@ -14,6 +14,21 @@ import (
 	"github.com/bborbe/git-rest/pkg/metrics"
 )
 
+// newTestGit returns a hand-built *git with the production clock set, so a
+// test that constructs a git directly never hits a nil currentDateTimeGetter
+// in the lock-wait timing path. Test builds only.
+func newTestGit() *git {
+	return &git{currentDateTimeGetter: libtime.NewCurrentDateTime()}
+}
+
+// newTestGitWithRepo returns a hand-built *git for repoPath with the
+// production clock set. Test builds only.
+func newTestGitWithRepo(repoPath string) *git {
+	g := newTestGit()
+	g.repoPath = repoPath
+	return g
+}
+
 // NormalizeTaskPhaseForTest exposes normalizeTaskPhase to the external test
 // package. Test builds only.
 var NormalizeTaskPhaseForTest = normalizeTaskPhase
@@ -25,7 +40,7 @@ func CleanupStaleLocksForCycle(
 	repoPath string,
 	probe func(context.Context, string) (bool, bool),
 ) func(context.Context) error {
-	g := &git{repoPath: repoPath}
+	g := newTestGitWithRepo(repoPath)
 	return func(ctx context.Context) error {
 		return g.cleanupStaleLocks(ctx, probe)
 	}
@@ -90,7 +105,9 @@ func WithLockBackoffForTest(fn func(attempt int) time.Duration) GitOption {
 // NewGitWithClaimOrigin returns a Git whose claim-ref listing talks to origin
 // instead of the git binary. Test builds only.
 func NewGitWithClaimOrigin(origin ClaimOrigin) Git {
-	return &git{origin: origin}
+	g := newTestGit()
+	g.origin = origin
+	return g
 }
 
 // NewGitWithClaimMirrorForTest returns a Git backed by repoPath whose
@@ -214,6 +231,49 @@ func ParseLockFieldsForTest(content []byte) (LockFields, bool, error) {
 // package. Test builds only.
 func ParsePushBytesSentForTest(line string) (float64, bool) {
 	return parsePushBytesSent(line)
+}
+
+// LockGuardAcceptsForTest exposes lockGuardAccepts so tests and the fuzzer can
+// exercise the pure guard rule. Test builds only.
+func LockGuardAcceptsForTest(incoming, before []byte) bool {
+	return lockGuardAccepts(incoming, before)
+}
+
+// LockGuardParseFailedForTest reports whether parseLockFields fails on content
+// (the YAML does not parse), so the lenient reader applies. Test builds only.
+func LockGuardParseFailedForTest(content []byte) bool {
+	_, _, err := parseLockFields(content)
+	return err != nil
+}
+
+// LockGuardEffectiveFieldsForTest returns the five lock fields the lock reader
+// (parseLockFields, or parseLockFieldsLenient when the YAML does not parse)
+// reads from content, with sorted keys. Test builds only.
+func LockGuardEffectiveFieldsForTest(content []byte) LockFields {
+	fields, _ := effectiveGuardFields(content)
+	return lockFieldsFromGuardFields(fields)
+}
+
+// LockGuardLenientFieldsForTest returns the five lock fields
+// parseLockFieldsLenient reads from content, with sorted keys. Test builds only.
+func LockGuardLenientFieldsForTest(content []byte) LockFields {
+	fields, hasFM, _ := parseLockFieldsLenient(content)
+	if !hasFM {
+		return LockFields{}
+	}
+	return lockFieldsFromGuardFields(guardFieldsFrom(fields))
+}
+
+// lockFieldsFromGuardFields maps the guard view back to LockFields for
+// assertions.
+func lockFieldsFromGuardFields(f guardFields) LockFields {
+	return LockFields{
+		LockCluster:    f.cluster,
+		LockJob:        f.job,
+		LockID:         f.id,
+		LockValidUntil: f.validUntil,
+		LockKeys:       f.keys,
+	}
 }
 
 // CheckLockFieldsUnchangedForTest exposes the ordinary-write lock-field guard
@@ -401,6 +461,6 @@ func ReadFolderFilesForTest(
 	repoPath, head string,
 	paths []string,
 ) (map[string][]byte, error) {
-	g := &git{repoPath: repoPath}
+	g := newTestGitWithRepo(repoPath)
 	return g.readFolderFiles(ctx, head, paths)
 }

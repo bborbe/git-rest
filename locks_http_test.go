@@ -189,7 +189,12 @@ case "${SHIM_MODE}" in
     ;;
   release_compete)
     "$REAL" "$@" >/dev/null 2>&1 || exit 1
-    arg="$3"
+    arg=""
+    for a in "$@"; do
+      case "$a" in
+        *:*) arg="$a" ;;
+      esac
+    done
     sha="${arg%%:*}"
     tree=$("$REAL" rev-parse "${sha}^{tree}")
     competing=$(echo "competing" | "$REAL" commit-tree "$tree" -p "$sha")

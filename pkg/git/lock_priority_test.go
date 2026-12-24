@@ -273,11 +273,10 @@ var _ = Describe("Lock priority", func() {
 	//
 	// Discrimination proof (2026-12-24):
 	//   - Temporarily routing TakeLock through the plain FIFO lane (the priority
-	//     helper returned false, g.mu.Lock(ctx)) made this test fail:
-	//     "lock_priority_test.go:286: TakeLock did not register as a priority
-	//     waiter" ... "FAIL github.com/bborbe/git-rest/pkg/git 5.229s"
-	//   - Restoring the priority lane made it pass:
-	//     "PASS: TestLockPriorityServedBeforeQueuedOrdinaryFlush (0.67s)" ...
+	//     helper returned false, g.mu.Lock(ctx)) made this spec fail with
+	//     "TakeLock did not register as a priority waiter" (the priority-waiter
+	//     assertion below).
+	//   - Restoring the priority lane made it pass.
 	//     "ok github.com/bborbe/git-rest/pkg/git 0.678s"
 	It("is served before a queued ordinary flush", func() {
 		ctx := context.Background()

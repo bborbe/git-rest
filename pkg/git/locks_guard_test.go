@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,10 +23,14 @@ const (
 	guardBaseContent  = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n---\n# Task\n\nbody\n"
 	guardLockFields   = "lock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/test\"]\n"
 	guardLockedTask   = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" + guardLockFields + "---\n# Task\n\nbody\n"
-	guardLockedTitle  = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/test\"]\n---\n# Task\n\nbody changed\n"
-	guardOtherLockID  = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-2\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/test\"]\n---\n# Task\n\nbody\n"
-	guardRemoteLocked = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/test\"]\n---\n# Task\n\nbody after write\n"
+	guardLockedTitle  = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" + guardLockFields + "---\n# Task\n\nbody changed\n"
+	guardRemoteLocked = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" + guardLockFields + "---\n# Task\n\nbody after write\n"
 )
+
+// guardOtherLockID is guardLockedTask with a different lock_id, derived from
+// the shared lock-field constant so a schema change cannot leave it stale.
+var guardOtherLockID = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+	strings.Replace(guardLockFields, "lock-1", "lock-2", 1) + "---\n# Task\n\nbody\n"
 
 func readGuardTask(t ginkgoTestT, clone string) []byte {
 	t.Helper()
@@ -52,13 +57,20 @@ func forgetRemoteHead(t ginkgoTestT, clone string) {
 
 // makeDiskUnreadable chmods the task file write-only (0200) so os.ReadFile
 // fails while os.WriteFile still succeeds — the disk copy is unknown, not empty.
-func makeDiskUnreadable(t ginkgoTestT, clone string) string {
+// The spec is skipped when the process can still read the file (root), so the
+// unreadable-disk specs never run against the readable branch.
+func makeDiskUnreadable(t ginkgoTestT, clone string) {
 	t.Helper()
 	fullPath := filepath.Join(clone, guardTaskPath)
 	if err := os.Chmod(fullPath, 0o200); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	return fullPath
+	if _, err := os.ReadFile(fullPath); err == nil {
+		if os.Geteuid() == 0 {
+			Skip("running as root: a write-only file is still readable")
+		}
+		t.Fatalf("write-only file is still readable: %s", fullPath)
+	}
 }
 
 var _ = Describe("Lock guard", func() {
@@ -213,7 +225,7 @@ var _ = Describe("Lock guard", func() {
 			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
 		})
 
-		It("accepts a write equal to the remote copy when disk is unreadable", func() {
+		It("accepts a write with remote-head lock fields when disk is unreadable", func() {
 			t := GinkgoT()
 			_, clone, client := lockedGuardFixture(t)
 			makeDiskUnreadable(t, clone)
@@ -245,6 +257,137 @@ var _ = Describe("Lock guard", func() {
 			got, err := os.ReadFile(filepath.Join(clone, "25 Tasks", "new.md"))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(got)).To(Equal(guardBaseContent))
+		})
+	})
+
+	Describe("reader-based rule", func() {
+		accepts := func(incoming, before string) bool {
+			return git.LockGuardAcceptsForTest([]byte(incoming), []byte(before))
+		}
+
+		It("refuses a crafted value that would forge another field's encoding", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			forged := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"lock_cluster: \"nuke\\nlock_id=s:lock-1\\nlock_job=s:job-1\\nlock_keys=q:[s:task/test]\\nlock_valid_until=s:2099-01-01T00:00:00Z\"\n" +
+				"---\n# Task\n\nbody\n"
+			err := client.WriteFile(ctx, guardTaskPath, []byte(forged))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(guardLockedTask))
+		})
+
+		It("refuses alias-valued lock fields that the reader reads as anchor names", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			aliased := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"v: &v \"lock-1\"\nu: &u \"2099-01-01T00:00:00Z\"\nk: &k [\"task/test\"]\n" +
+				"lock_cluster: \"nuke\"\nlock_job: \"job-1\"\n" +
+				"lock_id: *v\nlock_valid_until: *u\nlock_keys: *k\n" +
+				"---\n# Task\n\nbody\n"
+			err := client.WriteFile(ctx, guardTaskPath, []byte(aliased))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(guardLockedTask))
+		})
+
+		It("handles a self-referencing anchor quickly and refuses it", func() {
+			incoming := "---\nlock_cluster: \"nuke\"\nlock_x: &a [*a]\n---\nbody\n"
+			start := time.Now()
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
+			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		})
+
+		It("handles an alias bomb quickly and refuses it", func() {
+			bomb := strings.Repeat("a: &a [", 8) + "\"x\"" + strings.Repeat("]", 8) + "\n"
+			incoming := "---\n" + bomb + "lock_id: *a\n---\nbody\n"
+			start := time.Now()
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
+			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		})
+
+		It("refuses changing block lock_keys on a broken page", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\nlock_keys:\n  - \"task/a\"\n: : :\n---\n# Task\n\nbody\n"
+			changed := "---\ntitle: Task One\nlock_id: \"x\"\nlock_keys:\n  - \"task/b\"\n: : :\n---\n# Task\n\nbody\n"
+			Expect(accepts(changed, broken)).To(BeFalse())
+		})
+
+		It("accepts a broken page rewrite when the raw lock block and reader result are equal", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+			rewritten := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody changed\n"
+			Expect(accepts(rewritten, broken)).To(BeTrue())
+		})
+
+		It("accepts a repair of a broken page when the raw lock block and reader result stay equal", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+			repaired := "---\ntitle: Task One\nlock_id: \"x\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(repaired, broken)).To(BeTrue())
+		})
+
+		It("refuses a duplicate lock key", func() {
+			dup := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				guardLockFields + "lock_id: \"lock-1\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(dup, guardLockedTask)).To(BeFalse())
+		})
+
+		It("refuses a merge key on a lock field", func() {
+			merged := "---\ntitle: Task One\nbase: &b\n  lock_id: \"lock-1\"\n<<: *b\n---\n# Task\n\nbody\n"
+			Expect(accepts(merged, guardLockedTask)).To(BeFalse())
+		})
+
+		It("accepts an unchanged unknown lock scalar and refuses a changed one", func() {
+			disk := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"x\"\n---\n# Task\n\nbody\n"
+			same := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"x\"\n---\n# Task\n\nbody changed\n"
+			changed := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"y\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(same, disk)).To(BeTrue())
+			Expect(accepts(changed, disk)).To(BeFalse())
+		})
+
+		It("refuses a non-scalar unknown lock field", func() {
+			incoming := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: [a]\n---\n# Task\n\nbody\n"
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
+		})
+	})
+
+	Describe("unparseable frontmatter", func() {
+		brokenWithLock := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+		brokenNoLock := "---\ntitle: Task One\n: : :\n---\n# Task\n\nbody\n"
+
+		It("refuses removing a raw lock line from a page with unparseable frontmatter", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixtureWithFiles(t, map[string]string{
+				guardTaskPath: brokenWithLock,
+			})
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(brokenWithLock))
+		})
+
+		It("refuses planting a lock line into unparseable frontmatter that has none", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixtureWithFiles(t, map[string]string{
+				guardTaskPath: brokenNoLock,
+			})
+			err := client.WriteFile(ctx, guardTaskPath, []byte(brokenWithLock))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(brokenNoLock))
+		})
+
+		It("refuses replacing raw lock lines with parsed lock fields", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixtureWithFiles(t, map[string]string{
+				guardTaskPath: brokenWithLock,
+			})
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(brokenWithLock))
+		})
+
+		It("accepts a write to a broken page that carries no lock lines", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixtureWithFiles(t, map[string]string{
+				guardTaskPath: brokenNoLock,
+			})
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))).To(Succeed())
+			Expect(string(readGuardTask(t, clone))).To(Equal(guardBaseContent))
 		})
 	})
 })

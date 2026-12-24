@@ -68,7 +68,7 @@ With `--lock-enabled=true`, a caller can take a lock on a task file, release it 
 ### Container-executable (runs inside the YOLO container at prompt time)
 
 - `make precommit`
-- `go test ./pkg/git -run 'TestLock'` (the plain top-level lock tests, including `TestLockRace`)
+- `go test ./pkg/git -run 'TestLock'` (the plain top-level lock tests; `TestLockRace` is added by its own race-harness PR)
 - `go test ./pkg/git -ginkgo.focus 'Lock'`
 - `go test ./pkg/handler -ginkgo.focus 'Lock'`
 
@@ -99,7 +99,7 @@ With `--lock-enabled=true`, a caller can take a lock on a task file, release it 
 - A rejected or dropped lock attempt leaves the served branch head, the reflog and the working tree unchanged — the rejected commit is unreachable from any ref.
 - Errors are the repo's structured JSON `{"error":{"code":"...","message":"..."}}` via `libhttp` (`SendJSONResponse`, `WrapWithCode`, `WrapWithStatusCode`); errors are wrapped with `github.com/bborbe/errors`; logging uses `log/slog`; timestamps come from the injected `libtime` getter; new Prometheus series are pre-initialised in `init()`; Interface → Constructor → Struct → Method.
 - Path validation matches the files endpoints (reject empty, absolute, `..`, `.git`).
-- New unit and integration tests use Ginkgo v2 / Gomega with Counterfeiter mocks (`docs/dod.md`); the lock tests are plain top-level `TestLock...` tests in `pkg/git/locks_test.go` (an accepted exception, like `coalesce_durability_test.go`), including the two-instance race test `TestLockRace`, so `go test ./pkg/git -run TestLock` selects them.
+- New unit and integration tests use Ginkgo v2 / Gomega with Counterfeiter mocks (`docs/dod.md`); the lock tests are plain top-level `TestLock...` tests in `pkg/git/locks_test.go` (an accepted exception, like `coalesce_durability_test.go`), so `go test ./pkg/git -run TestLock` selects them; the two-instance race test `TestLockRace` is the exception and ships in its own race-harness PR.
 - No new runtime dependency.
 
 ## Failure Modes
