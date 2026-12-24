@@ -47,6 +47,11 @@ func lockGuardFuzzSeeds() []string {
 		"---\r\ntitle: Task One\r\nlock_id: \"lock-1\"\r\nlock_valid_until: \"2099-01-01T00:00:00Z\"\r\nlock_keys:\r\n  - \"task/a\"\r\n\r\n  - \"task/b\"\r\n---\r\nbody\r\n",
 		"---\ntitle: Task One\nlock_keys: [\"task/a\"]\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\n---\nbody\n",
 		"---\ntitle: Sibling\nlock_id: \"sib-lock\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys:\n  - \"task/a\"\n\n  - \"task/b\"\n: : :\n---\nbody\n",
+		"---\ntitle: Task One\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/a\"]\n\n# note\nstatus: in_progress\n---\nbody\n",
+		"---\ntitle: Sibling\nlock_id: \"sib-lock\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys:\n  - \"task/a\"\nlock_keys:\n  - \"task/b\"\n: : :\n---\nbody\n",
+		"---\ntitle: Sibling\nlock_id: \"sib-lock\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys:\n  - \"task/a\"\n  - task/b # note\n: : :\n---\nbody\n",
+		"---\ntitle: Sibling\nlock_id: \"sib-lock\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\n  \"task/a\",\n  task/b # note\n]\n: : :\n---\nbody\n",
+		"---\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/a\"]\n---\nbody\n",
 		"no frontmatter at all\n",
 		"",
 	}

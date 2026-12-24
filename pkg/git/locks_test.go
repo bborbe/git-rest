@@ -1028,6 +1028,99 @@ func checkRewrittenLockPage(t *testing.T, after, wantID string, wantKeys []strin
 	}
 }
 
+func TestLockRewriteKeepsTrailingCommentAboveNextField(t *testing.T) {
+	ctx := context.Background()
+	content := "---\ntitle: Task One\nlock_id: \"lock-1\"\n" +
+		"lock_valid_until: \"2020-01-01T00:00:00Z\"\nlock_keys: [\"task/a\"]\n\n" +
+		"# note\nstatus: in_progress\n---\n# Task\n\nbody\n"
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": content},
+	)
+	if _, err := client.ReleaseLock(ctx, "25 Tasks/task.md", "lock-1"); err != nil {
+		t.Fatalf("ReleaseLock: %v", err)
+	}
+	released := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md")
+	if !strings.Contains(released, "\n\n# note\nstatus: in_progress\n") {
+		t.Fatalf("release dropped the trailing blank/comment lines:\n%s", released)
+	}
+
+	bare2, _, client2 := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": content},
+	)
+	if _, err := client2.TakeLock(
+		ctx,
+		"25 Tasks/task.md",
+		lockTestRequest("lock-2", "task/new"),
+	); err != nil {
+		t.Fatalf("TakeLock: %v", err)
+	}
+	taken := mustGit(t, bare2, "show", "refs/heads/main:25 Tasks/task.md")
+	if !strings.Contains(taken, "\n\n# note\nstatus: in_progress\n") {
+		t.Fatalf("take dropped the trailing blank/comment lines:\n%s", taken)
+	}
+	checkRewrittenLockPage(t, taken, "lock-2", []string{"task/new"})
+}
+
+func TestLockReleasePageWithOnlyLockFields(t *testing.T) {
+	content := "---\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\n" +
+		"lock_id: \"lock-1\"\nlock_valid_until: \"2020-01-01T00:00:00Z\"\n" +
+		"lock_keys: [\"task/a\"]\n---\nbody\n"
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": content},
+	)
+	if _, err := client.ReleaseLock(
+		context.Background(),
+		"25 Tasks/task.md",
+		"lock-1",
+	); err != nil {
+		t.Fatalf("ReleaseLock: %v", err)
+	}
+	released := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md")
+	if released != "---\n---\nbody\n" {
+		t.Fatalf("released page = %q, want an empty frontmatter and the body", released)
+	}
+}
+
+func TestLockLenientReadsAllKeys(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]string{
+		"duplicate lock_keys": "---\ntitle: Sibling\nlock_id: \"sib-lock\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys:\n  - \"task/a\"\nlock_keys:\n  - \"task/b\"\n: : :\n---\nbody\n",
+		"block item with comment": "---\ntitle: Sibling\nlock_id: \"sib-lock\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys:\n  - \"task/a\"\n  - task/b # note\n: : :\n---\nbody\n",
+		"flow list item with comment": "---\ntitle: Sibling\nlock_id: \"sib-lock\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys: [\n  \"task/a\",\n  task/b # note\n]\n: : :\n---\nbody\n",
+	}
+	for name, broken := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{"task/a", "task/b"} {
+				_, _, client := newLockFixtureWithFiles(
+					t,
+					map[string]string{"25 Tasks/other.md": broken},
+				)
+				_, err := client.TakeLock(
+					ctx,
+					"25 Tasks/task.md",
+					lockTestRequest("lock-2", key),
+				)
+				var held *git.LockHeldError
+				if !errors.As(err, &held) {
+					t.Fatalf("expected LockHeldError for %s, got %v", key, err)
+				}
+				if held.LockID != "sib-lock" {
+					t.Fatalf("blocking lock_id = %q, want sib-lock", held.LockID)
+				}
+			}
+		})
+	}
+}
+
 func TestLockTakeBlockedByBrokenSiblingBlockKeysWithBlankLine(t *testing.T) {
 	broken := "---\ntitle: Sibling\nlock_id: \"sib-lock\"\n" +
 		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +

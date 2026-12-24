@@ -416,7 +416,10 @@ func parseLockFieldsLenient(
 			for j < closing && !isTopLevelKeyLine(lines[j]) {
 				j++
 			}
-			fields.LockKeys = parseLockKeysLenient(value, lines[i+1:j])
+			fields.LockKeys = append(
+				fields.LockKeys,
+				parseLockKeysLenient(value, lines[i+1:j])...,
+			)
 			i = j - 1
 		case "status":
 			fields.Status = unquoteYAMLScalar(value)
@@ -435,12 +438,16 @@ func parseLockFieldsLenient(
 // list of "- item" lines. Unreadable content yields no keys, so the page is
 // held only for itself.
 func parseLockKeysLenient(value string, continuation []string) []string {
-	trimmedValue := strings.TrimSpace(strings.TrimSuffix(value, "\r"))
+	trimmedValue := stripYAMLComment(
+		strings.TrimSpace(strings.TrimSuffix(value, "\r")),
+	)
 	if strings.HasPrefix(trimmedValue, "[") {
 		parts := make([]string, 0, len(continuation)+1)
 		parts = append(parts, trimmedValue)
 		for _, line := range continuation {
-			parts = append(parts, strings.TrimSpace(strings.TrimSuffix(line, "\r")))
+			parts = append(parts, stripYAMLComment(
+				strings.TrimSpace(strings.TrimSuffix(line, "\r")),
+			))
 		}
 		return parseYAMLFlowSequence(strings.Join(parts, " "))
 	}
@@ -449,12 +456,41 @@ func parseLockKeysLenient(value string, continuation []string) []string {
 	}
 	keys := make([]string, 0, len(continuation))
 	for _, line := range continuation {
-		item := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		item := stripYAMLComment(
+			strings.TrimSpace(strings.TrimSuffix(line, "\r")),
+		)
 		if strings.HasPrefix(item, "- ") {
 			keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(item[2:])))
 		}
 	}
 	return keys
+}
+
+// stripYAMLComment cuts an unquoted " #" comment from a scalar line and trims
+// trailing whitespace. Quoted text keeps its '#'.
+func stripYAMLComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimRight(s[:i], " \t")
+		}
+	}
+	return strings.TrimRight(s, " \t")
 }
 
 // frontmatterKeyLine splits a top-level frontmatter key line into key and raw
@@ -523,7 +559,10 @@ func parseYAMLFlowSequence(value string) []string {
 	parts := strings.Split(inner, ",")
 	keys = make([]string, 0, len(parts))
 	for _, part := range parts {
-		keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(part)))
+		keys = append(
+			keys,
+			unquoteYAMLScalar(stripYAMLComment(strings.TrimSpace(part))),
+		)
 	}
 	return keys
 }
@@ -600,13 +639,12 @@ func withLockFields(content []byte, fields LockFields) ([]byte, error) {
 }
 
 // removeLockFieldLines returns the frontmatter lines with the five lock field
-// keys and their continuations removed, plus the index of the first removal.
-// removeLockFieldLines returns the frontmatter lines with the five lock field
 // keys and everything that belongs to them removed, plus the index of the
 // first removal. For parseable frontmatter the line range of each lock field
 // comes from the parsed YAML node positions (the key line through the line
 // before the next top-level key); for unparseable frontmatter the field runs
-// until the next top-level key line.
+// until the next top-level key line. Trailing empty or comment lines above the
+// next key stay in the frontmatter.
 func removeLockFieldLines(lines []string, closing int) ([]string, int) {
 	remove, ok := lockFieldLineMask(lines, closing)
 	if !ok {
@@ -652,11 +690,30 @@ func lockFieldLineMask(lines []string, closing int) (map[int]bool, bool) {
 		if i+2 < len(mapping.Content) {
 			end = mapping.Content[i+2].Line
 		}
-		for line := start; line < end && line < closing; line++ {
+		if end > closing {
+			end = closing
+		}
+		end = trimTrailingFieldRange(lines, start, end)
+		for line := start; line < end; line++ {
 			remove[line] = true
 		}
 	}
 	return remove, true
+}
+
+// trimTrailingFieldRange shrinks [start, end) so trailing empty or comment
+// lines standing above the next field stay in the frontmatter. Lines between
+// list items are not trailing and stay part of the field.
+func trimTrailingFieldRange(lines []string, start, end int) int {
+	for end > start {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(lines[end-1], "\r"))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			end--
+			continue
+		}
+		break
+	}
+	return end
 }
 
 // lockFieldLineMaskByLine marks lock field lines in unparseable frontmatter:
@@ -671,10 +728,11 @@ func lockFieldLineMaskByLine(lines []string, closing int) map[int]bool {
 		for j < closing && !isTopLevelKeyLine(lines[j]) {
 			j++
 		}
-		for k := i; k < j; k++ {
+		end := trimTrailingFieldRange(lines, i, j)
+		for k := i; k < end; k++ {
 			remove[k] = true
 		}
-		i = j - 1
+		i = end - 1
 	}
 	return remove
 }
