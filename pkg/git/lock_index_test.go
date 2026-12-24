@@ -260,12 +260,10 @@ func commitOrphanIndexHead(
 // a duration= value under limit.
 func assertRebuiltLogDurationUnder(logs string, limit time.Duration) {
 	GinkgoHelper()
-	found := false
 	for _, line := range strings.Split(logs, "\n") {
 		if !strings.Contains(line, "git-rest: lock index rebuilt") {
 			continue
 		}
-		found = true
 		idx := strings.Index(line, "duration=")
 		Expect(idx).To(BeNumerically(">=", 0), "rebuilt log line has no duration=: %s", line)
 		fields := strings.Fields(line[idx+len("duration="):])
@@ -275,7 +273,7 @@ func assertRebuiltLogDurationUnder(logs string, limit time.Duration) {
 		Expect(parsed).To(BeNumerically("<", limit), "rebuilt duration want under %s", limit)
 		return
 	}
-	Expect(found).To(BeTrue(), "missing lock index rebuilt log line:\n%s", logs)
+	Fail("missing lock index rebuilt log line:\n" + logs)
 }
 
 // assertSecondCommitLocks checks the index after addSecondFixtureCommit.
