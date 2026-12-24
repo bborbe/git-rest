@@ -1033,6 +1033,48 @@ func TestWriteCoalesceFlags(t *testing.T) {
 	})
 }
 
+// TestLockFlags exercises the three lock flags through the real argument
+// parser, so a misspelled struct tag or env name is caught here instead of at
+// binary start.
+func TestLockFlags(t *testing.T) {
+	bin := buildGitRestTestBinary(t)
+
+	t.Run("flags are accepted", func(t *testing.T) {
+		cmd, stderr, done := startFlagTestBinary(
+			t,
+			bin,
+			initFlagTestRepo(t),
+			nil,
+			"--lock-enabled=true",
+			"--lock-fetch-timeout=1s",
+			"--cluster=test",
+		)
+		assertBinaryKeepsRunning(t, cmd, stderr, done)
+	})
+
+	t.Run("LOCK_* env is accepted", func(t *testing.T) {
+		cmd, stderr, done := startFlagTestBinary(
+			t,
+			bin,
+			initFlagTestRepo(t),
+			[]string{"LOCK_ENABLED=true", "LOCK_FETCH_TIMEOUT=1s", "CLUSTER=test"},
+		)
+		assertBinaryKeepsRunning(t, cmd, stderr, done)
+	})
+
+	t.Run("invalid LOCK_FETCH_TIMEOUT is rejected at parse time", func(t *testing.T) {
+		cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
+		cmd.Env = append(os.Environ(), "LOCK_FETCH_TIMEOUT=bogus")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for invalid duration, output=%s", out)
+		}
+		if !strings.Contains(string(out), "parse app failed") {
+			t.Fatalf("expected parse app failed, got %s", out)
+		}
+	})
+}
+
 // buildGitRestTestBinary builds the git-rest binary. gexec.Build writes its
 // artifact under os.TempDir, which is mounted noexec in this container, so the
 // binary is built into a directory under the package dir instead.

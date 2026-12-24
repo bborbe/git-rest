@@ -451,6 +451,29 @@ var _ = Describe("LockIndex", func() {
 		})
 	})
 
+	Context("deleted locked file between incremental checks", func() {
+		It("removes a deleted locked file from the index", func() {
+			ctx := context.Background()
+			repoPath, head := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/a.md": lockedTaskContent("lock-a", "task/a"),
+			})
+			handle := newIndexHandleAtHead(ctx, GinkgoT(), repoPath, head)
+			locks, err := handle.Check(ctx, head, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "first check")
+			Expect(locks["25 Tasks/a.md"].LockID).To(Equal("lock-a"))
+
+			newHead := commitIndexChanges(GinkgoT(), repoPath, nil, []string{"25 Tasks/a.md"})
+			locks, err = handle.Check(ctx, newHead, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "incremental check after delete")
+			_, still := locks["25 Tasks/a.md"]
+			Expect(still).To(BeFalse(), "deleted locked file still present in index")
+			storedHead, stored := handle.FolderEntryForTest("25 Tasks")
+			Expect(storedHead).To(Equal(newHead))
+			Expect(stored).To(BeEmpty())
+			Expect(handle.FullReads()).To(Equal(1))
+		})
+	})
+
 	Context("read error leaves head unchanged", func() {
 		var ctx context.Context
 		var repoPath, head, newHead string

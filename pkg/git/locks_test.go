@@ -864,6 +864,86 @@ func TestLockRefusesNonSimpleLockFields(t *testing.T) {
 	}
 }
 
+func TestLockFetchesNoTags(t *testing.T) {
+	bare, clone, client := newLockFixture(t)
+	ctx := context.Background()
+	mustGit(t, bare, "tag", "read-tag", "refs/heads/main")
+	if _, err := client.ReadLock(ctx, "25 Tasks/task.md"); err != nil {
+		t.Fatalf("ReadLock: %v", err)
+	}
+	if tags := strings.TrimSpace(mustGit(t, clone, "tag", "--list")); tags != "" {
+		t.Fatalf("ReadLock fetched tags into the shared repo: %s", tags)
+	}
+	mustGit(t, bare, "tag", "take-tag", "refs/heads/main")
+	if _, err := client.TakeLock(ctx, "25 Tasks/task.md", lockTestRequest("lock-1")); err != nil {
+		t.Fatalf("TakeLock: %v", err)
+	}
+	if tags := strings.TrimSpace(mustGit(t, clone, "tag", "--list")); tags != "" {
+		t.Fatalf("TakeLock fetched tags into the shared repo: %s", tags)
+	}
+}
+
+func TestLockTakeSeesLockInSiblingWithLeadingSpaceName(t *testing.T) {
+	locked := "---\ntitle: Locked\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\n" +
+		"lock_id: \"space-lock\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+		"lock_keys: [\"task/test\"]\n---\nbody\n"
+	_, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/ locked.md": locked},
+	)
+	_, err := client.TakeLock(
+		context.Background(),
+		"25 Tasks/task.md",
+		lockTestRequest("lock-1", "task/test"),
+	)
+	var held *git.LockHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("expected LockHeldError from leading-space sibling, got %v", err)
+	}
+	if held.LockID != "space-lock" {
+		t.Fatalf("blocking lock_id = %q, want space-lock", held.LockID)
+	}
+}
+
+func TestLockGuardUsesHeadFetchedByPushRetry(t *testing.T) {
+	bare, _, client := newLockFixture(t)
+	ctx := context.Background()
+	if err := client.Pull(ctx); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	mustGit(t, filepath.Dir(other), "clone", bare, other)
+	configureClaimIdentity(t, other)
+	otherClient := git.New(
+		other,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		git.NewMarkerResolver(other),
+		git.WithLockEnabled(true),
+	)
+	if _, err := otherClient.TakeLock(ctx, "25 Tasks/task.md", lockTestRequest("lock-1")); err != nil {
+		t.Fatalf("other TakeLock: %v", err)
+	}
+	remoteContent := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md")
+
+	local := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+		"note: local\n---\n# Task\n\nbody\n"
+	err := client.WriteFile(ctx, "25 Tasks/task.md", []byte(local))
+	if err == nil {
+		t.Fatalf("expected the conflicting push to fail")
+	}
+	if errors.Is(err, git.ErrLockFieldsReadonly) {
+		t.Fatalf("unexpected lock-fields refusal on the local write: %v", err)
+	}
+
+	candidate := strings.Replace(remoteContent, "body\n", "body edited\n", 1)
+	err = client.WriteFile(ctx, "25 Tasks/task.md", []byte(candidate))
+	if errors.Is(err, git.ErrLockFieldsReadonly) {
+		t.Fatalf("guard refused a write matching the head fetched by push retry: %v", err)
+	}
+}
+
 func TestLockReadAnswersWhileRepositoryMutexHeld(t *testing.T) {
 	bare, clone, client := newLockFixture(t)
 	marker := installClaimPreReceiveHook(t, bare, 30)

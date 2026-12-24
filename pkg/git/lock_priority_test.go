@@ -157,25 +157,30 @@ func lockPriorityPendingCount(fake *mocks.FakeMetrics) int {
 	return fake.SetWritePendingArgsForCall(n - 1)
 }
 
-// lockPriorityPreReceiveHook installs a pre-receive hook on the bare origin
-// that touches marker, sleeps sleepSeconds, then accepts the push. The marker
-// proves the push reached the origin while the hook is still holding it open.
-func lockPriorityPreReceiveHook(t ginkgoTestT, bare string, sleepSeconds int) string {
+// lockPriorityBlockingPreReceiveHook installs a pre-receive hook that touches
+// marker and blocks until the test creates release (or 30 s), so a Pull stays
+// inside its push while the test queues a TakeLock deterministically.
+func lockPriorityBlockingPreReceiveHook(t ginkgoTestT, bare string) (marker, release string) {
 	t.Helper()
-	marker := filepath.Join(bare, "slow-claim-hook.marker")
+	marker = filepath.Join(bare, "blocking-claim-hook.marker")
+	release = filepath.Join(bare, "blocking-claim-hook.release")
 	hooksDir := filepath.Join(bare, "hooks")
 	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
 	hook := "#!/bin/sh\n" +
 		"touch " + shellQuote(marker) + "\n" +
-		"sleep " + fmt.Sprintf("%d", sleepSeconds) + "\n" +
+		"i=0\n" +
+		"while [ ! -f " + shellQuote(release) + " ] && [ \"$i\" -lt 300 ]; do\n" +
+		"  sleep 0.1\n" +
+		"  i=$((i+1))\n" +
+		"done\n" +
 		"exit 0\n"
 	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(hook), 0o755); err != nil {
-		t.Fatalf("write pre-receive hook: %v", err)
+		t.Fatalf("write pre-receive: %v", err)
 	}
 	mustGit(t, bare, "config", "core.hooksPath", "hooks")
-	return marker
+	return marker, release
 }
 
 var _ = Describe("Lock priority", func() {
@@ -490,16 +495,16 @@ var _ = Describe("Lock priority", func() {
 		)
 		Expect(err).NotTo(HaveOccurred(), "peer2 TakeLock")
 
-		marker := lockPriorityPreReceiveHook(t, bare2, 2)
+		hookMarker, hookRelease := lockPriorityBlockingPreReceiveHook(t, bare2)
 		pullDone := make(chan error, 1)
 		go func() {
 			pullDone <- client2.Pull(ctx)
 		}()
 		Eventually(func() bool {
-			_, err := os.Stat(marker)
+			_, err := os.Stat(hookMarker)
 			return err == nil
 		}, 10*time.Second, 10*time.Millisecond).Should(
-			BeTrue(), "slow hook marker did not appear",
+			BeTrue(), "blocking hook marker did not appear",
 		)
 
 		takeDone2 := make(chan takeOutcome, 1)
@@ -514,6 +519,7 @@ var _ = Describe("Lock priority", func() {
 			BeNumerically(">=", 1),
 			"TakeLock did not queue behind the running pull",
 		)
+		Expect(os.WriteFile(hookRelease, []byte("go\n"), 0o600)).To(Succeed(), "release blocking hook")
 		select {
 		case err := <-pullDone:
 			Expect(err).NotTo(HaveOccurred(), "Pull")

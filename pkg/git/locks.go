@@ -182,6 +182,21 @@ func (g *git) recordRemoteHead(sha string) {
 	g.remoteHeadMu.Unlock()
 }
 
+// recordFetchedServedHead records upstream's head as the last known remote head
+// when upstream is origin/<served-branch>, so the ordinary-write lock guard
+// compares with the copy fetched by a push retry (spec AC5).
+func (g *git) recordFetchedServedHead(ctx context.Context, upstream string) {
+	branch, err := g.servedBranch(ctx)
+	if err != nil || upstream != "origin/"+branch {
+		return
+	}
+	out, err := g.runCmdOutput(ctx, g.repoPath, "rev-parse", upstream)
+	if err != nil {
+		return
+	}
+	g.recordRemoteHead(strings.TrimSpace(string(out)))
+}
+
 // lastKnownRemoteHead returns the recorded served branch head, falling back to
 // git rev-parse refs/remotes/origin/<served-branch> when none was recorded.
 func (g *git) lastKnownRemoteHead(ctx context.Context) (string, error) {
@@ -637,7 +652,7 @@ func (g *git) servedBranch(ctx context.Context) (string, error) {
 func (g *git) fetchServedBranch(ctx context.Context, branch string) (string, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, g.lockFetchTimeoutOrDefault().Duration())
 	defer cancel()
-	if err := g.runCmd(fetchCtx, g.repoPath, "fetch", "origin", branch); err != nil {
+	if err := g.runCmd(fetchCtx, g.repoPath, "fetch", "--no-tags", "origin", branch); err != nil {
 		slog.WarnContext(
 			ctx,
 			"git-rest: lock fetch failed",
@@ -703,15 +718,14 @@ func (g *git) listLiveFolderFiles(ctx context.Context, head, folder string) ([]s
 	}
 	names := make([]string, 0)
 	for _, part := range strings.Split(string(out), "\x00") {
-		name := strings.TrimSpace(part)
-		if name == "" || !strings.HasSuffix(name, ".md") {
+		if part == "" || !strings.HasSuffix(part, ".md") {
 			continue
 		}
 		if folder != "." && folder != "" {
-			names = append(names, path.Join(folder, name))
+			names = append(names, path.Join(folder, part))
 			continue
 		}
-		names = append(names, name)
+		names = append(names, part)
 	}
 	return names, nil
 }
@@ -1437,6 +1451,7 @@ func (g *git) ReadLock(ctx context.Context, path string) (LockState, error) {
 		fetchCtx,
 		g.repoPath,
 		"fetch",
+		"--no-tags",
 		"--no-write-fetch-head",
 		"--refmap=",
 		"origin",
