@@ -1,7 +1,8 @@
 ---
-spec: ["028-lock-commit-path"]
-status: draft
+status: approved
+spec: [028-lock-commit-path]
 created: "2026-12-23T16:54:53Z"
+queued: "2026-12-24T08:14:15Z"
 ---
 
 # Lock path documentation and changelog

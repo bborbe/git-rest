@@ -1,7 +1,8 @@
 ---
-spec: ["028-lock-commit-path"]
-status: draft
+status: approved
+spec: [028-lock-commit-path]
 created: "2026-12-23T21:21:00Z"
+queued: "2026-12-24T08:14:01Z"
 ---
 
 # Lock path fixes: tolerant sibling scan, mutex-free read, per-attempt backoff release
