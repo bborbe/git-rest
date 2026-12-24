@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.51.0
 
 - feat: add the task-file lock path (`POST`, `DELETE`, `GET /api/v1/locks/{path}`) with one-commit-on-fetched-head lock commits, mutex-free per-request read refs, a tolerant live-lock sibling scan, and per-attempt repository mutex and clock handling
 - feat: add the ordinary-write lock-field guard (`422`, `LOCK_FIELDS_READONLY`) and remote-wins lock-field conflict resolution for the YAML and vault-api merge resolvers
