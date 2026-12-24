@@ -188,7 +188,81 @@ func lockGuardAccepts(incoming, before []byte) bool {
 	if inSimple && beforeSimple {
 		return maps.Equal(inUnknown, beforeUnknown)
 	}
+	if !rawLockKeysCompatible(incoming, before) {
+		return false
+	}
 	return rawLockBlock(incoming) == rawLockBlock(before)
+}
+
+// rawLockKeysCompatible reports whether the decoded top-level lock_* keys
+// (names and count) are equal whenever the YAML parses on both sides. When
+// only one side parses (for example a repair of a broken page), the parsing
+// side's decoded keys must equal its own raw top-level lock_* keys and both
+// sides' raw top-level lock_* keys must be equal.
+func rawLockKeysCompatible(incoming, before []byte) bool {
+	inKeys, inParsed := decodedLockKeys(incoming)
+	beforeKeys, beforeParsed := decodedLockKeys(before)
+	switch {
+	case inParsed && beforeParsed:
+		return maps.Equal(inKeys, beforeKeys)
+	case inParsed:
+		return maps.Equal(inKeys, rawTopLevelLockKeys(incoming)) &&
+			maps.Equal(rawTopLevelLockKeys(incoming), rawTopLevelLockKeys(before))
+	case beforeParsed:
+		return maps.Equal(beforeKeys, rawTopLevelLockKeys(before)) &&
+			maps.Equal(rawTopLevelLockKeys(incoming), rawTopLevelLockKeys(before))
+	default:
+		return true
+	}
+}
+
+// decodedLockKeys returns the top-level lock_* key names the YAML parser sees
+// in content (with multiplicity) and whether the frontmatter parses as a
+// mapping.
+func decodedLockKeys(content []byte) (map[string]int, bool) {
+	mapping, ok := lockGuardMapping(content)
+	if !ok {
+		return nil, false
+	}
+	if mapping == nil {
+		return map[string]int{}, true
+	}
+	return decodedLockKeyCounts(mapping), true
+}
+
+// decodedLockKeyCounts counts the top-level lock_* keys of mapping.
+func decodedLockKeyCounts(mapping *yaml.Node) map[string]int {
+	counts := map[string]int{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key := mapping.Content[i].Value
+		if strings.HasPrefix(key, "lock_") {
+			counts[key]++
+		}
+	}
+	return counts
+}
+
+// rawTopLevelLockKeys counts the top-level frontmatter lines whose raw key
+// starts with lock_, as the line-based writer sees them (plain or simply
+// quoted spelling).
+func rawTopLevelLockKeys(content []byte) map[string]int {
+	counts := map[string]int{}
+	lines := strings.Split(string(content), "\n")
+	closing, ok := frontmatterLineBounds(lines)
+	if !ok {
+		return counts
+	}
+	for i := 1; i < closing; i++ {
+		line := strings.TrimSuffix(lines[i], "\r")
+		if len(line) == 0 || line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		key, ok := rawFrontmatterKey(line)
+		if ok && strings.HasPrefix(key, "lock_") {
+			counts[key]++
+		}
+	}
+	return counts
 }
 
 // hasLockOrMergeKey reports whether the page carries any lock_* key or a "<<"
@@ -226,23 +300,52 @@ func hasLockOrMergeKey(content []byte) bool {
 // and returns the unknown lock_* scalar values. Simple form: YAML parses; no
 // "<<" merge key; every lock_* key is a unique scalar key; its value is a
 // scalar, or for lock_keys a flat sequence of scalars; no anchor or alias on
-// any lock_* key or value.
+// any lock_* key or value; and every lock_* key the YAML parser decodes is
+// also a top-level raw key line with the same name (same names, same count,
+// plain or simply quoted), so the line-based writer can find it.
 func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
-	frontmatter, _, ok := splitFrontmatter(string(content))
+	mapping, ok := lockGuardMapping(content)
 	if !ok {
 		return false, nil
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
+	if mapping == nil {
+		return true, map[string]string{}
+	}
+	simple, unknown := lockKeysSimpleForm(mapping)
+	if !simple {
 		return false, nil
 	}
+	if !maps.Equal(decodedLockKeyCounts(mapping), rawTopLevelLockKeys(content)) {
+		return false, nil
+	}
+	return true, unknown
+}
+
+// lockGuardMapping parses the frontmatter into its top-level mapping. ok is
+// false when the page is not in simple form (unparseable or not a mapping);
+// a nil mapping with ok true means the frontmatter has no keys.
+func lockGuardMapping(content []byte) (*yaml.Node, bool) {
+	frontmatter, _, ok := splitFrontmatter(string(content))
+	if !ok {
+		return nil, false
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
+		return nil, false
+	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
-		return true, map[string]string{}
+		return nil, true
 	}
 	mapping := doc.Content[0]
 	if mapping.Kind != yaml.MappingNode {
-		return false, nil
+		return nil, false
 	}
+	return mapping, true
+}
+
+// lockKeysSimpleForm checks every lock_* entry of the mapping and returns the
+// scalar values of unknown lock_* keys.
+func lockKeysSimpleForm(mapping *yaml.Node) (bool, map[string]string) {
 	seen := map[string]bool{}
 	unknown := map[string]string{}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -255,35 +358,51 @@ func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
 		if !strings.HasPrefix(key, "lock_") {
 			continue
 		}
-		if keyNode.Kind != yaml.ScalarNode || keyNode.Anchor != "" {
-			return false, nil
-		}
-		if seen[key] {
+		if seen[key] || keyNode.Kind != yaml.ScalarNode || keyNode.Anchor != "" {
 			return false, nil
 		}
 		seen[key] = true
-		if valueNode.Kind == yaml.AliasNode || valueNode.Anchor != "" {
+		ok, unknownValue := checkLockValueSimpleForm(key, valueNode)
+		if !ok {
 			return false, nil
 		}
-		if key == "lock_keys" {
-			if valueNode.Kind != yaml.SequenceNode {
-				return false, nil
-			}
-			for _, item := range valueNode.Content {
-				if item.Kind != yaml.ScalarNode || item.Anchor != "" {
-					return false, nil
-				}
-			}
-			continue
-		}
-		if valueNode.Kind != yaml.ScalarNode {
-			return false, nil
-		}
-		if !isKnownLockFieldKey(key) {
-			unknown[key] = valueNode.Value
+		if unknownValue != nil {
+			unknown[key] = *unknownValue
 		}
 	}
 	return true, unknown
+}
+
+// checkLockValueSimpleForm checks one lock value: no alias or anchor, a flat
+// scalar sequence for lock_keys, a scalar otherwise. For an unknown lock_* key
+// the scalar value is returned.
+func checkLockValueSimpleForm(key string, valueNode *yaml.Node) (bool, *string) {
+	if valueNode.Kind == yaml.AliasNode || valueNode.Anchor != "" {
+		return false, nil
+	}
+	if key == "lock_keys" {
+		return lockKeysValueSimpleForm(valueNode), nil
+	}
+	if valueNode.Kind != yaml.ScalarNode {
+		return false, nil
+	}
+	if isKnownLockFieldKey(key) {
+		return true, nil
+	}
+	value := valueNode.Value
+	return true, &value
+}
+
+func lockKeysValueSimpleForm(valueNode *yaml.Node) bool {
+	if valueNode.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, item := range valueNode.Content {
+		if item.Kind != yaml.ScalarNode || item.Anchor != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // isKnownLockFieldKey reports whether key is one of the five lock fields the

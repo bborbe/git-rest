@@ -84,6 +84,43 @@ var _ = Describe("Lock field guard HTTP", func() {
 		Expect(readGuardHTTPTask(f)).To(Equal(guardHTTPLocked))
 	})
 
+	It("returns 422 for take and release on an escaped lock key spelling and writes nothing", func() {
+		f := newLockHTTPFixture(true)
+		currentLockRouter = f.router
+		escaped := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+			"\"lock_cluster\": \"nuke\"\n\"lock_job\": \"job-1\"\n" +
+			"\"lock\\u005fid\": \"lock-1\"\n" +
+			"\"lock_valid_until\": \"2099-01-01T00:00:00Z\"\n" +
+			"\"lock_keys\": [\"task/test\"]\n---\n# Task\n\nbody\n"
+		Expect(
+			os.WriteFile(filepath.Join(f.clone, guardHTTPTaskPath), []byte(escaped), 0o600),
+		).To(Succeed())
+		runGit(f.clone, "add", "--", guardHTTPTaskPath)
+		runGit(f.clone, "commit", "-m", "seed escaped lock keys")
+		runGit(f.clone, "push", "origin", "main")
+		runGit(f.clone, "fetch", "origin")
+		before := remoteHeadOf(f.bare)
+
+		rec := serveLockHTTP(
+			http.MethodPost,
+			"/api/v1/locks/25%20Tasks/task.md",
+			lockHTTPBody("lock-2"),
+		)
+		Expect(rec.Code).To(Equal(http.StatusUnprocessableEntity))
+		Expect(lockHTTPErrorCode(rec)).To(Equal("LOCK_FIELDS_READONLY"))
+
+		rec = serveLockHTTP(
+			http.MethodDelete,
+			"/api/v1/locks/25%20Tasks/task.md?lock_id=lock-1",
+			"",
+		)
+		Expect(rec.Code).To(Equal(http.StatusUnprocessableEntity))
+		Expect(lockHTTPErrorCode(rec)).To(Equal("LOCK_FIELDS_READONLY"))
+
+		Expect(remoteHeadOf(f.bare)).To(Equal(before))
+		Expect(readGuardHTTPTask(f)).To(Equal(escaped))
+	})
+
 	It("accepts a write whose lock fields equal the disk copy", func() {
 		f := newLockHTTPFixture(true)
 		currentLockRouter = f.router

@@ -219,7 +219,16 @@ func (r *vaultAPIMergeResolver) resolveOne(ctx context.Context, path string) err
 	}
 	content := result.Content
 	if r.remoteLockFields {
-		content = applyRemoteLockFields(ctx, r.repoPath, path, content)
+		locked, lockErr := applyRemoteLockFields(ctx, r.repoPath, path, content)
+		if lockErr != nil {
+			glog.Warningf(
+				"vault-api-merge-resolver: %q apply remote lock fields failed: %v",
+				path,
+				lockErr,
+			)
+			return lockErr
+		}
+		content = locked
 	}
 	if err := r.writeMerged(path, content); err != nil {
 		r.metrics.IncResolverFailure(resolverFailureWrite)

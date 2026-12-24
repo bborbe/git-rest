@@ -815,22 +815,52 @@ func TestLockTakeReplacesQuotedExpiredLockFields(t *testing.T) {
 }
 
 func TestLockRefusesNonSimpleLockFields(t *testing.T) {
-	nested := "---\ntitle: Task One\n" +
-		"lock_id: \"lock-1\"\n" +
-		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
-		"lock_keys:\n  - [\"task/test\"]\n" +
-		"---\nbody\n"
-	_, _, client := newLockFixtureWithFiles(
-		t,
-		map[string]string{"25 Tasks/task.md": nested},
-	)
-	_, takeErr := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-2"))
-	if !errors.Is(takeErr, git.ErrLockFieldsReadonly) {
-		t.Fatalf("expected ErrLockFieldsReadonly from take, got %v", takeErr)
+	cases := map[string]string{
+		"nested lock_keys": "---\ntitle: Task One\n" +
+			"lock_id: \"lock-1\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys:\n  - [\"task/test\"]\n" +
+			"---\nbody\n",
+		"escaped key alone": "---\ntitle: Task One\n" +
+			"\"lock_cluster\": \"nuke\"\n\"lock_job\": \"job-1\"\n" +
+			"\"lock\\u005fid\": \"lock-1\"\n" +
+			"\"lock_valid_until\": \"2099-01-01T00:00:00Z\"\n" +
+			"\"lock_keys\": [\"task/test\"]\n---\nbody\n",
+		"escaped key duplicate": "---\ntitle: Task One\n" +
+			"lock_id: \"lock-1\"\n\"lock\\u005fid\": \"lock-1\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n---\nbody\n",
+		"explicit key alone": "---\ntitle: Task One\n" +
+			"lock_cluster: \"nuke\"\nlock_job: \"job-1\"\n" +
+			"? lock_id\n: \"lock-1\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys: [\"task/test\"]\n---\nbody\n",
+		"explicit key duplicate": "---\ntitle: Task One\n" +
+			"lock_id: \"lock-1\"\n? lock_id\n: \"lock-1\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n---\nbody\n",
 	}
-	_, releaseErr := client.ReleaseLock(context.Background(), "25 Tasks/task.md", "lock-1")
-	if !errors.Is(releaseErr, git.ErrLockFieldsReadonly) {
-		t.Fatalf("expected ErrLockFieldsReadonly from release, got %v", releaseErr)
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			bare, _, client := newLockFixtureWithFiles(
+				t,
+				map[string]string{"25 Tasks/task.md": content},
+			)
+			before := strings.TrimSpace(mustGit(t, bare, "rev-parse", "refs/heads/main"))
+			_, takeErr := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-2"))
+			if !errors.Is(takeErr, git.ErrLockFieldsReadonly) {
+				t.Fatalf("expected ErrLockFieldsReadonly from take, got %v", takeErr)
+			}
+			_, releaseErr := client.ReleaseLock(context.Background(), "25 Tasks/task.md", "lock-1")
+			if !errors.Is(releaseErr, git.ErrLockFieldsReadonly) {
+				t.Fatalf("expected ErrLockFieldsReadonly from release, got %v", releaseErr)
+			}
+			after := strings.TrimSpace(mustGit(t, bare, "rev-parse", "refs/heads/main"))
+			if after != before {
+				t.Fatalf("remote head moved from %s to %s", before, after)
+			}
+			if got := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md"); got != content {
+				t.Fatalf("remote task file changed:\n%s", got)
+			}
+		})
 	}
 }
 
