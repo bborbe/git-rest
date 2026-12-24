@@ -52,6 +52,22 @@ func RetryPushForTest(ctx context.Context, g Git, upstream string, nextAttempt i
 	return impl.retryPush(ctx, upstream, nextAttempt)
 }
 
+// WaitBackgroundFlushForTest blocks until any background flush started by Pull
+// has fully finished, so a test that lets the flush outlive its Pull can end
+// without racing its TempDir cleanup against the flush goroutine. Test builds only.
+func WaitBackgroundFlushForTest(g Git) {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("WaitBackgroundFlushForTest: Git is not a *git")
+	}
+	impl.flushMu.Lock()
+	done := impl.flushDone
+	impl.flushMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
 // PushBackoffForTest exposes pushBackoff so external tests can assert the
 // exponential delay sequence and its jitter bounds. Test builds only.
 func PushBackoffForTest(attempt int) time.Duration {

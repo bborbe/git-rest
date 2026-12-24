@@ -240,6 +240,7 @@ func TestFlushSurvivesPullDeadline(t *testing.T) {
 	if !landed {
 		t.Fatalf("flush did not land after the pull deadline, logs:\n%s", buf.String())
 	}
+	git.WaitBackgroundFlushForTest(client)
 	if strings.Contains(buf.String(), "git-rest: flush deadline exceeded") {
 		t.Fatalf("flush was cut at its own deadline, logs:\n%s", buf.String())
 	}
@@ -287,6 +288,7 @@ func TestFlushPendingRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	if !landed {
 		t.Fatal("background flush did not land after FlushPending returned")
 	}
+	git.WaitBackgroundFlushForTest(client)
 }
 
 // TestWriteFileRespectsDeadlineDuringBackgroundFlush proves the HTTP write path
@@ -330,11 +332,7 @@ func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	if !landed {
 		t.Fatal("background flush did not land after WriteFile returned")
 	}
-	// Wait for the background flush to release the repository mutex so no git
-	// subprocess still writes under the temp dir when it is cleaned up.
-	if err := client.FlushPending(context.Background()); err != nil {
-		t.Fatalf("wait for background flush: %v", err)
-	}
+	git.WaitBackgroundFlushForTest(client)
 }
 
 // TestFlushDeadlineCut proves a flush that cannot finish is cut at its own
