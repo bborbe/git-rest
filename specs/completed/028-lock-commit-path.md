@@ -1,10 +1,12 @@
 ---
-task: 157bed2e-a848-5d87-b16b-181fbb7b742c
-status: prompted
+status: completed
 approved: "2026-12-23T16:38:02Z"
 generating: "2026-12-23T17:37:36Z"
 prompted: "2026-12-23T17:37:36Z"
+verifying: "2026-12-24T12:20:40Z"
+completed: "2026-12-24T12:20:47Z"
 branch: dark-factory/lock-commit-path
+task: 157bed2e-a848-5d87-b16b-181fbb7b742c
 ---
 
 ## Summary
