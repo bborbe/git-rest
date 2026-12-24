@@ -210,6 +210,38 @@ func ParseLockFieldsForTest(content []byte) (LockFields, bool, error) {
 	return parseLockFields(content)
 }
 
+// HoldRepoLockForTest acquires the repository mutex as an ordinary waiter and
+// returns a function that releases it. Test builds only.
+func HoldRepoLockForTest(g Git) func() {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("HoldRepoLockForTest: Git is not a *git")
+	}
+	if err := impl.mu.Lock(context.Background()); err != nil {
+		panic("HoldRepoLockForTest: lock repository: " + err.Error())
+	}
+	return impl.mu.Unlock
+}
+
+// RepoMutexWaitersForTest returns the current number of queued ordinary and
+// priority repository-mutex waiters. Test builds only.
+func RepoMutexWaitersForTest(g Git) (ordinary, priority int) {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("RepoMutexWaitersForTest: Git is not a *git")
+	}
+	impl.mu.mu.Lock()
+	defer impl.mu.mu.Unlock()
+	for _, waiter := range impl.mu.waiters {
+		if waiter.priority {
+			priority++
+		} else {
+			ordinary++
+		}
+	}
+	return ordinary, priority
+}
+
 // LockIndexTestHandle drives a *lockIndex from external tests with a counting
 // readFile and the production git-backed deps. Test builds only.
 type LockIndexTestHandle struct {

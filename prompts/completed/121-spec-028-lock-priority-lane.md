@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Implemented a priority-aware repository mutex serving lock takes/releases ahead of queued ordinary writes, routed lock attempt loops through it, added test seams plus AC9/AC15 priority tests (including the FIFO discrimination proof and HTTP/coalesce spec), and documented the change in CHANGELOG.md.
+execution_id: 157bed2e-a848-5d87-b16b-181fbb7b742c-exec-121-spec-028-lock-priority-lane
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:10Z"
+started: "2026-12-24T10:29:16Z"
+completed: "2026-12-24T11:08:41Z"
 ---
 
 # Priority lane: lock ahead of ordinary writes and the repository mutex

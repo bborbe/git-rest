@@ -348,8 +348,10 @@ type pendingWrite struct {
 }
 
 type git struct {
-	repoPath              string
-	mu                    sync.Mutex
+	repoPath string
+	// mu is the repository mutex. The lock path takes it as a priority waiter so
+	// a lock commit and push never wait behind a queued ordinary-write flush.
+	mu                    repoMutex
 	metrics               metrics.Metrics
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sshKeyPath            SSHKeyPath
@@ -1201,22 +1203,20 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 	g.metrics.SetWritePending(len(g.pending))
 }
 
-// lockWithContext acquires g.mu unless ctx ends first. Every repository
-// operation serializes on g.mu, and a background flush holds it for up to
-// flushTimeout, so a caller with a deadline — an HTTP request, the SIGTERM
-// shutdown flush — waits only until its context ends instead of blocking behind
-// the flush for minutes.
+// lockWithContext acquires g.mu as an ordinary waiter, honouring ctx. Every
+// repository operation serializes on g.mu, and a background flush holds it for
+// up to flushTimeout, so a caller with a deadline — an HTTP request, the
+// SIGTERM shutdown flush — waits only until its context ends instead of
+// blocking behind the flush for minutes.
 func (g *git) lockWithContext(ctx context.Context) error {
-	for {
-		if g.mu.TryLock() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
+	return g.mu.Lock(ctx)
+}
+
+// lockPriorityWithContextContended acquires g.mu as a priority waiter and
+// reports whether it had to wait. The lock path uses this lane so a lock
+// commit and push never wait behind a queued ordinary-write flush.
+func (g *git) lockPriorityWithContextContended(ctx context.Context) (bool, error) {
+	return g.mu.LockPriorityWithContended(ctx)
 }
 
 // FlushPending commits and pushes the pending write set.

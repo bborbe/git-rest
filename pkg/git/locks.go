@@ -813,23 +813,6 @@ func lockKeysIntersect(a, b []string) bool {
 	return false
 }
 
-// lockWithContextContended acquires g.mu unless ctx ends first and reports
-// whether the lock was contended.
-func (g *git) lockWithContextContended(ctx context.Context) (bool, error) {
-	contended := false
-	for {
-		if g.mu.TryLock() {
-			return contended, nil
-		}
-		contended = true
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
 // sleepLockBackoff waits for the lock-path retry backoff, using the injected
 // lockBackoff override when set and pushBackoff otherwise.
 func (g *git) sleepLockBackoff(ctx context.Context, attempt int) error {
@@ -914,7 +897,7 @@ func (g *git) takeLockAttemptLocked(
 	attempt int,
 	now time.Time,
 ) (LockResult, bool, error) {
-	contended, err := g.lockWithContextContended(ctx)
+	contended, err := g.lockPriorityWithContextContended(ctx)
 	if err != nil {
 		return LockResult{}, false, errors.Wrap(ctx, err, "take lock repository lock")
 	}
@@ -1218,7 +1201,7 @@ func (g *git) releaseLockAttemptLocked(
 	branch, path, lockID string,
 	attempt int,
 ) (LockReleaseResult, bool, error) {
-	contended, err := g.lockWithContextContended(ctx)
+	contended, err := g.lockPriorityWithContextContended(ctx)
 	if err != nil {
 		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "release lock repository lock")
 	}
