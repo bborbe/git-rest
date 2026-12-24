@@ -14,6 +14,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 - feat: add the ordinary-write lock-field guard (`422`, `LOCK_FIELDS_READONLY`) and remote-wins lock-field conflict resolution for the YAML and vault-api merge resolvers
 - feat: keep the live-lock check in a per-folder in-memory index that does a full read only at the first check or when the old head is gone, and otherwise reads only the files changed since the last checked head
 
+## v0.50.0
+
+- feat: helm chart 0.1.9 adds top-level `cluster` (renders `CLUSTER`) and per-vault `lockEnabled` (renders `LOCK_ENABLED=true` only when set; default off renders no new env)
+
 ## v0.49.8
 
 - fix: return 504 (not 500) when a caller gives up waiting for an identical in-flight claim-ref push, so a client-side timeout is not counted as a claim-ref PUT 500 (the push continues on the leader's detached context)

@@ -97,6 +97,14 @@ spec:
             - name: VAULT_WRITE_MODE
               value: 'true'
             {{- end }}
+            {{- if $vault.lockEnabled }}
+            - name: LOCK_ENABLED
+              value: 'true'
+            {{- end }}
+            {{- with $.Values.cluster }}
+            - name: CLUSTER
+              value: {{ . | quote }}
+            {{- end }}
             {{- with $vault.vaultApi }}
             {{- with .url }}
             - name: VAULT_API_URL
