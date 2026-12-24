@@ -5,11 +5,14 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bborbe/errors"
 )
@@ -36,6 +39,7 @@ type folderLockIndex struct {
 // can count reads and inject failures without a process-wide hook.
 type lockIndexDeps struct {
 	readFile     func(ctx context.Context, head, path string) ([]byte, error)
+	readFiles    func(ctx context.Context, head string, paths []string) (map[string][]byte, error)
 	listFolder   func(ctx context.Context, head, folder string) ([]string, error)
 	changedPaths func(ctx context.Context, from, to string) ([]string, error)
 	headUsable   func(ctx context.Context, oldHead, newHead string) bool
@@ -68,10 +72,198 @@ func (g *git) lockIndexOrInit() *lockIndex {
 func (g *git) lockIndexDeps() lockIndexDeps {
 	return lockIndexDeps{
 		readFile:     g.showFileAt,
+		readFiles:    g.readFolderFiles,
 		listFolder:   g.listLiveFolderFiles,
 		changedPaths: g.lockIndexChangedPaths,
 		headUsable:   g.lockIndexHeadUsable,
 	}
+}
+
+// readFolderFiles reads every path at head through one `git cat-file --batch`
+// subprocess and returns each present path's content. A path the batch reports
+// as missing is omitted from the returned map; the caller treats an omitted
+// path as ErrNotFound.
+//
+// A full read resolves every path to its object id first with one `git ls-tree`
+// of the folder, because `git cat-file --batch` scans a tree linearly for each
+// `<head>:<path>` request (quadratic over a 40,000-file folder). The single
+// cat-file process is then fed the object ids in the order of paths.
+//
+// Memory: runCmdInput buffers the whole stdout, which for a live folder of
+// small task pages stays small (about 40,496 files of a few hundred bytes
+// each); every returned value is a subslice of that one buffer, so the contents
+// are not copied a second time.
+func (g *git) readFolderFiles(
+	ctx context.Context,
+	head string,
+	paths []string,
+) (map[string][]byte, error) {
+	if len(paths) == 0 {
+		return map[string][]byte{}, nil
+	}
+	objectNames, presentPaths, err := g.folderObjectNames(ctx, head, paths)
+	if err != nil {
+		return nil, err
+	}
+	if len(objectNames) == 0 {
+		return map[string][]byte{}, nil
+	}
+	var input bytes.Buffer
+	for _, name := range objectNames {
+		_, _ = input.WriteString(name)
+		_ = input.WriteByte('\n')
+	}
+	out, err := g.runCmdInput(ctx, g.repoPath, input.Bytes(), "cat-file", "--batch")
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "cat-file batch %d files at %s", len(paths), head)
+	}
+	return parseCatFileBatch(ctx, presentPaths, out)
+}
+
+// folderObjectNames resolves each path to an object name for cat-file. When
+// all paths are direct children of one folder (the production shape), one
+// `git ls-tree` of that folder supplies the object ids; a path absent from the
+// listing is omitted as missing. For paths spread across folders it falls back
+// to the `<head>:<path>` object names showFileAt uses.
+func (g *git) folderObjectNames(
+	ctx context.Context,
+	head string,
+	paths []string,
+) ([]string, []string, error) {
+	folder, shared := folderOfPaths(paths)
+	if !shared {
+		return pathObjectNames(head, paths), paths, nil
+	}
+	treeSpec := head
+	if folder != "." && folder != "" {
+		treeSpec = head + ":" + folder
+	}
+	out, err := g.runCmdOutput(ctx, g.repoPath, "ls-tree", "-z", treeSpec)
+	if err != nil {
+		return nil, nil, errors.Wrapf(
+			ctx,
+			err,
+			"list folder %s at %s for batch read",
+			folder,
+			head,
+		)
+	}
+	oids := parseLsTreeOIDs(out)
+	names := make([]string, 0, len(paths))
+	present := make([]string, 0, len(paths))
+	for _, filePath := range paths {
+		name := filePath
+		if folder != "." && folder != "" {
+			name = strings.TrimPrefix(filePath, folder+"/")
+		}
+		oid, ok := oids[name]
+		if !ok {
+			continue
+		}
+		names = append(names, oid)
+		present = append(present, filePath)
+	}
+	return names, present, nil
+}
+
+// pathObjectNames returns the `<head>:<path>` object names showFileAt uses.
+func pathObjectNames(head string, paths []string) []string {
+	names := make([]string, len(paths))
+	for i, filePath := range paths {
+		names[i] = head + ":" + filePath
+	}
+	return names
+}
+
+// folderOfPaths reports whether paths are all direct children of one folder
+// and returns that folder ("." for the repository root).
+func folderOfPaths(paths []string) (string, bool) {
+	if len(paths) == 0 {
+		return ".", true
+	}
+	folder := filepath.Dir(paths[0])
+	for _, filePath := range paths[1:] {
+		if filepath.Dir(filePath) != folder {
+			return "", false
+		}
+	}
+	return folder, true
+}
+
+// parseLsTreeOIDs parses `git ls-tree -z` output into a name->object-id map.
+func parseLsTreeOIDs(out []byte) map[string]string {
+	oids := make(map[string]string)
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, name, found := strings.Cut(string(entry), "\t")
+		if !found {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			continue
+		}
+		oids[name] = fields[2]
+	}
+	return oids
+}
+
+// parseCatFileBatch parses the stdout of `git cat-file --batch` for paths
+// requested in the same order. Each response is either "<oid> <type> <size>\n"
+// followed by size bytes and one newline, or "<name> missing\n".
+func parseCatFileBatch(
+	ctx context.Context,
+	paths []string,
+	out []byte,
+) (map[string][]byte, error) {
+	contents := make(map[string][]byte, len(paths))
+	pos := 0
+	for _, filePath := range paths {
+		newline := bytes.IndexByte(out[pos:], '\n')
+		if newline < 0 {
+			return nil, errors.Errorf(ctx, "cat-file batch: missing header for %s", filePath)
+		}
+		header := string(out[pos : pos+newline])
+		pos += newline + 1
+		if strings.HasSuffix(header, " missing") {
+			continue
+		}
+		fields := strings.Fields(header)
+		if len(fields) != 3 {
+			return nil, errors.Errorf(
+				ctx,
+				"cat-file batch: malformed header %q for %s",
+				header,
+				filePath,
+			)
+		}
+		if fields[1] != "blob" {
+			return nil, errors.Errorf(
+				ctx,
+				"cat-file batch: object for %s is %s, not blob",
+				filePath,
+				fields[1],
+			)
+		}
+		size, convErr := strconv.Atoi(fields[2])
+		if convErr != nil {
+			return nil, errors.Wrapf(
+				ctx,
+				convErr,
+				"cat-file batch: malformed size in %q for %s",
+				header,
+				filePath,
+			)
+		}
+		if size < 0 || size >= len(out)-pos || out[pos+size] != '\n' {
+			return nil, errors.Errorf(ctx, "cat-file batch: short read for %s", filePath)
+		}
+		contents[filePath] = out[pos : pos+size]
+		pos += size + 1
+	}
+	return contents, nil
 }
 
 // lockIndexChangedPaths lists the repo-relative paths changed between two
@@ -147,39 +339,24 @@ func (idx *lockIndex) check(
 }
 
 // fullRead rebuilds the folder's lock map from every direct *.md child at
-// fetchedHead. On any error the previous entry is left untouched.
+// fetchedHead, listing the folder once and reading all paths in one batch. On
+// any error the previous entry is left untouched.
 func (idx *lockIndex) fullRead(
 	ctx context.Context,
 	deps lockIndexDeps,
 	fetchedHead, folder string,
 ) (map[string]LockFields, error) {
+	start := time.Now()
 	paths, err := deps.listFolder(ctx, fetchedHead, folder)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "lock index list folder")
 	}
-	newLocks := make(map[string]LockFields)
-	skipped := 0
-	var unreadableKeysPaths []string
-	for _, filePath := range paths {
-		content, readErr := deps.readFile(ctx, fetchedHead, filePath)
-		if readErr != nil {
-			if errors.Is(readErr, ErrNotFound) {
-				continue
-			}
-			return nil, errors.Wrapf(ctx, readErr, "lock index read %s", filePath)
-		}
-		parsed := parseIndexedLock(content)
-		if parsed.skipped {
-			skipped++
-			continue
-		}
-		if parsed.unreadableKeys {
-			unreadableKeysPaths = append(unreadableKeysPaths, filePath)
-		}
-		if parsed.hasLock {
-			newLocks[filePath] = parsed.fields
-		}
+	contents, err := deps.readFiles(ctx, fetchedHead, paths)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "lock index read folder")
 	}
+	newLocks, skipped, unreadableKeysPaths := parseFolderContents(paths, contents)
+	elapsed := time.Since(start)
 	entry := idx.folders[folder]
 	if entry == nil {
 		entry = &folderLockIndex{}
@@ -196,12 +373,43 @@ func (idx *lockIndex) fullRead(
 		len(paths),
 		"head",
 		fetchedHead,
+		"duration",
+		elapsed.String(),
 	)
 	warnIndexSkippedPages(ctx, entry, fetchedHead, folder, skipped)
 	for _, filePath := range unreadableKeysPaths {
 		warnIndexUnreadableKeys(ctx, entry, fetchedHead, filePath)
 	}
 	return copyLockMap(newLocks), nil
+}
+
+// parseFolderContents parses every present path's content for the index.
+// Paths absent from contents (a missing object) are skipped.
+func parseFolderContents(
+	paths []string,
+	contents map[string][]byte,
+) (map[string]LockFields, int, []string) {
+	newLocks := make(map[string]LockFields)
+	skipped := 0
+	var unreadableKeysPaths []string
+	for _, filePath := range paths {
+		content, ok := contents[filePath]
+		if !ok {
+			continue
+		}
+		parsed := parseIndexedLock(content)
+		if parsed.skipped {
+			skipped++
+			continue
+		}
+		if parsed.unreadableKeys {
+			unreadableKeysPaths = append(unreadableKeysPaths, filePath)
+		}
+		if parsed.hasLock {
+			newLocks[filePath] = parsed.fields
+		}
+	}
+	return newLocks, skipped, unreadableKeysPaths
 }
 
 // incrementalRead updates the folder's lock map from the direct *.md children

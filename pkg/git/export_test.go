@@ -220,8 +220,8 @@ type LockIndexTestHandle struct {
 }
 
 // NewLockIndexTestHandle builds an index wired to the production git-backed
-// deps for repoPath, wrapping readFile to increment reads on each call.
-// Test builds only.
+// deps for repoPath, wrapping readFile and readFiles to increment reads on each
+// call (a batch call counts one read per requested path). Test builds only.
 func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
 	g := &git{repoPath: repoPath}
 	index := newLockIndex()
@@ -236,12 +236,44 @@ func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
 		}
 		return readFile(ctx, head, path)
 	}
+	readFiles := deps.readFiles
+	h.deps.readFiles = func(
+		ctx context.Context,
+		head string,
+		paths []string,
+	) (map[string][]byte, error) {
+		if h.reads != nil {
+			*h.reads += len(paths)
+		}
+		return readFiles(ctx, head, paths)
+	}
 	listFolder := deps.listFolder
 	h.deps.listFolder = func(ctx context.Context, head, folder string) ([]string, error) {
 		h.fullReads++
 		return listFolder(ctx, head, folder)
 	}
 	return h
+}
+
+// ReadFolderFilesForTest exposes readFolderFiles to the external test package.
+// Test builds only.
+func ReadFolderFilesForTest(
+	ctx context.Context,
+	repoPath, head string,
+	paths []string,
+) (map[string][]byte, error) {
+	g := &git{repoPath: repoPath}
+	return g.readFolderFiles(ctx, head, paths)
+}
+
+// ParseCatFileBatchForTest exposes parseCatFileBatch to the external test
+// package. Test builds only.
+func ParseCatFileBatchForTest(
+	ctx context.Context,
+	paths []string,
+	out []byte,
+) (map[string][]byte, error) {
+	return parseCatFileBatch(ctx, paths, out)
 }
 
 // Check runs one index check for folder at fetchedHead. Test builds only.
@@ -293,12 +325,16 @@ func (h *LockIndexTestHandle) FolderEntryForTest(
 // wiring) so tests can inject read/list/diff failures. Test builds only.
 func (h *LockIndexTestHandle) SetDepsForTest(
 	readFile func(ctx context.Context, head, path string) ([]byte, error),
+	readFiles func(ctx context.Context, head string, paths []string) (map[string][]byte, error),
 	listFolder func(ctx context.Context, head, folder string) ([]string, error),
 	changedPaths func(ctx context.Context, from, to string) ([]string, error),
 	headUsable func(ctx context.Context, oldHead, newHead string) bool,
 ) {
 	if readFile != nil {
 		h.deps.readFile = readFile
+	}
+	if readFiles != nil {
+		h.deps.readFiles = readFiles
 	}
 	if listFolder != nil {
 		h.deps.listFolder = listFolder

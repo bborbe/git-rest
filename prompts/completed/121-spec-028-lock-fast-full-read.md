@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Added a single-process `git cat-file --batch` full-folder reader for the lock index, logging its duration on rebuild, with tests proving the 40,496-file full read completes well under 30 seconds (about 0.7 s) and error/speed guards.
+execution_id: e2c96413-b4ee-5664-8a55-5dca628fd903-exec-121-spec-028-lock-fast-full-read
+dark-factory-version: dev
 created: "2026-12-24T11:40:00Z"
 queued: "2026-12-24T10:51:09Z"
+started: "2026-12-24T11:11:59Z"
+completed: "2026-12-24T11:44:13Z"
 ---
 
 # Fast full read of the live folder through one git cat-file --batch

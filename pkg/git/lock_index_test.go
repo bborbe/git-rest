@@ -239,14 +239,16 @@ func commitOrphanIndexHead(t *testing.T, repoPath string, files map[string]strin
 }
 
 func TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged(t *testing.T) {
+	start := time.Now()
+	logs := captureSlog(t)
 	repoPath, baseHead, folder := newLargeLiveFolderFixture(t)
 	reads := 0
 	handle := git.NewLockIndexTestHandle(repoPath, &reads)
 	ctx := context.Background()
 
-	start := time.Now()
+	checkStart := time.Now()
 	locks, err := handle.Check(ctx, baseHead, folder)
-	firstDuration := time.Since(start)
+	firstDuration := time.Since(checkStart)
 	if err != nil {
 		t.Fatalf("first check: %v", err)
 	}
@@ -257,6 +259,8 @@ func TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged(t *testing.T)
 		t.Fatalf("first check full reads = %d, want 1", handle.FullReads())
 	}
 	t.Logf("lock index check: files_read=%d duration=%s", reads, firstDuration)
+	rebuiltDuration := assertLockIndexRebuiltDuration(t, logs.String(), 30*time.Second)
+	t.Logf("lock index rebuilt duration=%s", rebuiltDuration)
 	if got := locks[folder+"/locked-change.md"].LockID; got != "lock-change" {
 		t.Fatalf("locked-change lock id = %q, want lock-change", got)
 	}
@@ -269,9 +273,9 @@ func TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged(t *testing.T)
 
 	newHead := addSecondFixtureCommit(t, repoPath, baseHead, folder)
 	before := reads
-	start = time.Now()
+	checkStart = time.Now()
 	locks, err = handle.Check(ctx, newHead, folder)
-	incrementalDuration := time.Since(start)
+	incrementalDuration := time.Since(checkStart)
 	if err != nil {
 		t.Fatalf("incremental check: %v", err)
 	}
@@ -291,6 +295,49 @@ func TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged(t *testing.T)
 	if len(stored) != 2 {
 		t.Fatalf("folder entry stored %d locks, want 2", len(stored))
 	}
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
+		t.Fatalf(
+			"lock index test took %s, want <= 30s (first=%s incremental=%s)",
+			elapsed,
+			firstDuration,
+			incrementalDuration,
+		)
+	}
+}
+
+// assertLockIndexRebuiltDuration finds the "git-rest: lock index rebuilt" log
+// line and asserts it carries a duration= value under limit, returning it.
+func assertLockIndexRebuiltDuration(
+	t *testing.T,
+	logs string,
+	limit time.Duration,
+) time.Duration {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		if !strings.Contains(line, "git-rest: lock index rebuilt") {
+			continue
+		}
+		const marker = "duration="
+		idx := strings.Index(line, marker)
+		if idx < 0 {
+			t.Fatalf("lock index rebuilt log line missing duration=: %s", line)
+		}
+		raw := line[idx+len(marker):]
+		if end := strings.IndexAny(raw, " \t"); end >= 0 {
+			raw = raw[:end]
+		}
+		raw = strings.Trim(raw, `"`)
+		duration, err := time.ParseDuration(raw)
+		if err != nil {
+			t.Fatalf("parse rebuilt duration %q: %v", raw, err)
+		}
+		if duration >= limit {
+			t.Fatalf("lock index rebuilt duration = %s, want < %s", duration, limit)
+		}
+		return duration
+	}
+	t.Fatalf("missing lock index rebuilt log line:\n%s", logs)
+	return 0
 }
 
 // assertSecondCommitLocks checks the index after addSecondFixtureCommit.
@@ -427,74 +474,271 @@ func TestLockIndexReadErrorLeavesHeadUnchanged(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("readFile", func(t *testing.T) {
-		reads := 0
-		handle := git.NewLockIndexTestHandle(repoPath, &reads)
-		if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
-			t.Fatalf("initial check: %v", err)
-		}
-		wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-		sentinel := errors.New("injected read failure")
-		handle.SetDepsForTest(
-			func(context.Context, string, string) ([]byte, error) {
-				return nil, sentinel
-			},
-			nil,
-			nil,
-			nil,
-		)
-		_, err := handle.Check(ctx, newHead, "25 Tasks")
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected wrapped read error, got %v", err)
-		}
-		assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+		testLockIndexReadErrorReadFile(ctx, t, repoPath, head, newHead)
 	})
-
+	t.Run("readFiles", func(t *testing.T) {
+		testLockIndexReadErrorReadFiles(ctx, t, repoPath, head, newHead)
+	})
 	t.Run("listFolder", func(t *testing.T) {
-		reads := 0
-		handle := git.NewLockIndexTestHandle(repoPath, &reads)
-		if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
-			t.Fatalf("initial check: %v", err)
-		}
-		handle.SetFolderHeadForTest("25 Tasks", "")
-		wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-		sentinel := errors.New("injected list failure")
-		handle.SetDepsForTest(
-			nil,
-			func(context.Context, string, string) ([]string, error) {
-				return nil, sentinel
-			},
-			nil,
-			nil,
-		)
-		_, err := handle.Check(ctx, newHead, "25 Tasks")
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected wrapped list error, got %v", err)
-		}
-		assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+		testLockIndexReadErrorListFolder(ctx, t, repoPath, head, newHead)
 	})
-
 	t.Run("changedPaths", func(t *testing.T) {
-		reads := 0
-		handle := git.NewLockIndexTestHandle(repoPath, &reads)
-		if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
-			t.Fatalf("initial check: %v", err)
-		}
-		wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-		sentinel := errors.New("injected diff failure")
-		handle.SetDepsForTest(
-			nil,
-			nil,
-			func(context.Context, string, string) ([]string, error) {
-				return nil, sentinel
-			},
-			nil,
-		)
-		_, err := handle.Check(ctx, newHead, "25 Tasks")
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected wrapped diff error, got %v", err)
-		}
-		assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+		testLockIndexReadErrorChangedPaths(ctx, t, repoPath, head, newHead)
 	})
+}
+
+func testLockIndexReadErrorReadFile(
+	ctx context.Context,
+	t *testing.T,
+	repoPath, head, newHead string,
+) {
+	t.Helper()
+	reads := 0
+	handle := git.NewLockIndexTestHandle(repoPath, &reads)
+	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
+		t.Fatalf("initial check: %v", err)
+	}
+	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+	sentinel := errors.New("injected read failure")
+	handle.SetDepsForTest(
+		func(context.Context, string, string) ([]byte, error) {
+			return nil, sentinel
+		},
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+	_, err := handle.Check(ctx, newHead, "25 Tasks")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected wrapped read error, got %v", err)
+	}
+	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+}
+
+func testLockIndexReadErrorReadFiles(
+	ctx context.Context,
+	t *testing.T,
+	repoPath, head, newHead string,
+) {
+	t.Helper()
+	reads := 0
+	handle := git.NewLockIndexTestHandle(repoPath, &reads)
+	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
+		t.Fatalf("initial check: %v", err)
+	}
+	handle.SetFolderHeadForTest("25 Tasks", "")
+	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+	sentinel := errors.New("injected batch read failure")
+	handle.SetDepsForTest(
+		nil,
+		func(context.Context, string, []string) (map[string][]byte, error) {
+			return nil, sentinel
+		},
+		nil,
+		nil,
+		nil,
+	)
+	_, err := handle.Check(ctx, newHead, "25 Tasks")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected wrapped batch read error, got %v", err)
+	}
+	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+}
+
+func testLockIndexReadErrorListFolder(
+	ctx context.Context,
+	t *testing.T,
+	repoPath, head, newHead string,
+) {
+	t.Helper()
+	reads := 0
+	handle := git.NewLockIndexTestHandle(repoPath, &reads)
+	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
+		t.Fatalf("initial check: %v", err)
+	}
+	handle.SetFolderHeadForTest("25 Tasks", "")
+	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+	sentinel := errors.New("injected list failure")
+	handle.SetDepsForTest(
+		nil,
+		nil,
+		func(context.Context, string, string) ([]string, error) {
+			return nil, sentinel
+		},
+		nil,
+		nil,
+	)
+	_, err := handle.Check(ctx, newHead, "25 Tasks")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected wrapped list error, got %v", err)
+	}
+	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+}
+
+func testLockIndexReadErrorChangedPaths(
+	ctx context.Context,
+	t *testing.T,
+	repoPath, head, newHead string,
+) {
+	t.Helper()
+	reads := 0
+	handle := git.NewLockIndexTestHandle(repoPath, &reads)
+	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
+		t.Fatalf("initial check: %v", err)
+	}
+	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+	sentinel := errors.New("injected diff failure")
+	handle.SetDepsForTest(
+		nil,
+		nil,
+		nil,
+		func(context.Context, string, string) ([]string, error) {
+			return nil, sentinel
+		},
+		nil,
+	)
+	_, err := handle.Check(ctx, newHead, "25 Tasks")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected wrapped diff error, got %v", err)
+	}
+	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
+}
+
+// installFakeGit prepends a directory holding a fake git script to PATH for the
+// duration of the test.
+func installFakeGit(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestLockIndexReadFolderFilesErrors(t *testing.T) {
+	ctx := context.Background()
+	t.Run("missing line omits path", func(t *testing.T) {
+		testLockIndexBatchMissingLine(ctx, t)
+	})
+	t.Run("missing path omitted by folder read", func(t *testing.T) {
+		testLockIndexBatchMissingFolderPath(ctx, t)
+	})
+	t.Run("non-blob object", func(t *testing.T) {
+		testLockIndexBatchNonBlob(ctx, t)
+	})
+	t.Run("malformed header", func(t *testing.T) {
+		testLockIndexBatchMalformedHeader(ctx, t)
+	})
+	t.Run("short read", func(t *testing.T) {
+		testLockIndexBatchShortRead(ctx, t)
+	})
+	t.Run("non-zero exit", func(t *testing.T) {
+		testLockIndexBatchNonZeroExit(ctx, t)
+	})
+}
+
+func testLockIndexBatchMissingLine(ctx context.Context, t *testing.T) {
+	t.Helper()
+	out := []byte(
+		"0123456789abcdef0123456789abcdef01234567 blob 5\nhello\n" +
+			"head:25 Tasks/missing.md missing\n",
+	)
+	contents, err := git.ParseCatFileBatchForTest(ctx, []string{
+		"25 Tasks/present.md",
+		"25 Tasks/missing.md",
+	}, out)
+	if err != nil {
+		t.Fatalf("parse batch: %v", err)
+	}
+	if _, ok := contents["25 Tasks/missing.md"]; ok {
+		t.Fatalf("missing path present in result")
+	}
+	if got := string(contents["25 Tasks/present.md"]); got != "hello" {
+		t.Fatalf("present content = %q, want hello", got)
+	}
+}
+
+func testLockIndexBatchMissingFolderPath(ctx context.Context, t *testing.T) {
+	t.Helper()
+	repoPath, head := newSmallIndexRepo(t, map[string]string{
+		"25 Tasks/present.md": "---\ntitle: Present\n---\nbody\n",
+	})
+	contents, err := git.ReadFolderFilesForTest(ctx, repoPath, head, []string{
+		"25 Tasks/present.md",
+		"25 Tasks/missing.md",
+	})
+	if err != nil {
+		t.Fatalf("read folder files: %v", err)
+	}
+	if _, ok := contents["25 Tasks/missing.md"]; ok {
+		t.Fatalf("missing path present in result")
+	}
+	if got := string(contents["25 Tasks/present.md"]); !strings.Contains(
+		got,
+		"title: Present",
+	) {
+		t.Fatalf("present content = %q", got)
+	}
+}
+
+func testLockIndexBatchNonBlob(ctx context.Context, t *testing.T) {
+	t.Helper()
+	repoPath, head := newSmallIndexRepo(t, map[string]string{
+		"25 Tasks/sub/x.md": "---\ntitle: X\n---\nbody\n",
+	})
+	_, err := git.ReadFolderFilesForTest(ctx, repoPath, head, []string{"25 Tasks/sub"})
+	if err == nil {
+		t.Fatalf("expected non-blob error")
+	}
+	if !strings.Contains(err.Error(), "25 Tasks/sub") {
+		t.Fatalf("error does not name path: %v", err)
+	}
+}
+
+func testLockIndexBatchMalformedHeader(ctx context.Context, t *testing.T) {
+	t.Helper()
+	_, err := git.ParseCatFileBatchForTest(
+		ctx,
+		[]string{"25 Tasks/a.md"},
+		[]byte("garbage\n"),
+	)
+	if err == nil || !strings.Contains(err.Error(), "25 Tasks/a.md") {
+		t.Fatalf("expected malformed header error naming path, got %v", err)
+	}
+}
+
+func testLockIndexBatchShortRead(ctx context.Context, t *testing.T) {
+	t.Helper()
+	_, err := git.ParseCatFileBatchForTest(
+		ctx,
+		[]string{"25 Tasks/a.md"},
+		[]byte("0123456789abcdef blob 10\nshort\n"),
+	)
+	if err == nil || !strings.Contains(err.Error(), "25 Tasks/a.md") {
+		t.Fatalf("expected short read error naming path, got %v", err)
+	}
+}
+
+func testLockIndexBatchNonZeroExit(ctx context.Context, t *testing.T) {
+	t.Helper()
+	installFakeGit(t,
+		"case \"$1\" in\n"+
+			"ls-tree) printf '100644 blob "+
+			"0123456789abcdef0123456789abcdef01234567\\ta.md\\000' ;;\n"+
+			"cat-file) cat >/dev/null; echo 'fatal: broken' >&2; exit 1 ;;\n"+
+			"esac\n",
+	)
+	_, err := git.ReadFolderFilesForTest(
+		ctx,
+		t.TempDir(),
+		"head",
+		[]string{"a.md"},
+	)
+	if err == nil {
+		t.Fatalf("expected non-zero exit error")
+	}
 }
 
 // assertFolderEntryUnchanged checks the folder entry still matches wantHead
