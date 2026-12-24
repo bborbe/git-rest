@@ -13,7 +13,7 @@ This service is the **vault writer** in the bborbe task / agent pipeline. [agent
 
 git-rest itself knows nothing about tasks, vaults, or Kafka — it's a generic HTTP-over-git CRUD service. Any consumer wanting an HTTP write-path into a git repo can use it.
 
-Full system map: [recurring-task-creator/docs/system-map.md](https://github.com/bborbe/recurring-task-creator/blob/master/docs/system-map.md).
+End-to-end overview: [From Vault Task to Agent and Back](https://github.com/bborbe/agent/blob/master/docs/task-to-agent-and-back.md).
 
 ## Use Cases
 
