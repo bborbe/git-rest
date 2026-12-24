@@ -216,6 +216,23 @@ func ParsePushBytesSentForTest(line string) (float64, bool) {
 	return parsePushBytesSent(line)
 }
 
+// CheckLockFieldsUnchangedForTest exposes the ordinary-write lock-field guard
+// for direct tests of states where a full write cannot run (e.g. a disk copy
+// that cannot be read). Test builds only.
+func CheckLockFieldsUnchangedForTest(
+	ctx context.Context,
+	g Git,
+	path string,
+	incoming []byte,
+	fileExists bool,
+) error {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("CheckLockFieldsUnchangedForTest: Git is not a *git")
+	}
+	return impl.checkLockFieldsUnchanged(ctx, path, incoming, fileExists)
+}
+
 // HoldRepoLockForTest acquires the repository mutex as an ordinary waiter and
 // returns a function that releases it. Test builds only.
 func HoldRepoLockForTest(g Git) func() {
@@ -261,7 +278,7 @@ type LockIndexTestHandle struct {
 // deps for repoPath, wrapping readFile and readFiles to increment reads per
 // file read (a batch call counts one per requested path). Test builds only.
 func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
-	g := &git{repoPath: repoPath}
+	g := &git{repoPath: repoPath, currentDateTimeGetter: libtime.NewCurrentDateTime()}
 	index := newLockIndex()
 	g.lockIndex = index
 	h := &LockIndexTestHandle{index: index, reads: reads}
@@ -270,7 +287,7 @@ func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
 	readFile := deps.readFile
 	h.deps.readFile = func(ctx context.Context, head, path string) ([]byte, error) {
 		if h.reads != nil {
-			*h.reads++
+			(*h.reads)++
 		}
 		return readFile(ctx, head, path)
 	}
@@ -338,8 +355,10 @@ func (h *LockIndexTestHandle) FolderEntryForTest(
 	return entry.head, copyLockMap(entry.locks)
 }
 
-// SetDepsForTest replaces the handle's deps (nil entries keep the production
-// wiring) so tests can inject read/list/diff failures. Test builds only.
+// SetDepsForTest replaces the handle's deps so tests can inject read/list/diff
+// failures. A nil entry keeps the current wiring — for readFile and readFiles
+// that is the counting wrapper around the production reader, so an injected
+// replacement stops the reads counter. Test builds only.
 func (h *LockIndexTestHandle) SetDepsForTest(
 	readFile func(ctx context.Context, head, path string) ([]byte, error),
 	readFiles func(ctx context.Context, head string, paths []string) (map[string][]byte, error),

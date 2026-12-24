@@ -44,7 +44,6 @@ type lockHTTPFixture struct {
 	root   string
 	bare   string
 	clone  string
-	client git.Git
 	router http.Handler
 }
 
@@ -104,7 +103,6 @@ func newLockHTTPFixture(lockEnabled bool) *lockHTTPFixture {
 		root:   root,
 		bare:   bare,
 		clone:  clone,
-		client: client,
 		router: router,
 	}
 }
@@ -417,7 +415,6 @@ var _ = Describe("Lock endpoints", func() {
 			lockHTTPTarget("25 Tasks/task.md"),
 			lockHTTPBody("lock-1"),
 		)
-		fmt.Printf("lost-reply branch: own lock id present -> status=%d\n", rec.Code)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		var result git.LockResult
 		Expect(json.Unmarshal(rec.Body.Bytes(), &result)).To(Succeed())
@@ -458,7 +455,6 @@ var _ = Describe("Lock endpoints", func() {
 			lockHTTPTarget("25 Tasks/task.md"),
 			lockHTTPBody("lock-1"),
 		)
-		fmt.Printf("lost-reply branch: another lock landed -> status=%d\n", rec.Code)
 		Expect(rec.Code).To(Equal(http.StatusConflict))
 		Expect(lockHTTPErrorCode(rec)).To(Equal("LOCK_HELD"))
 		Expect(shimPushCount(countFile)).To(Equal(1))
@@ -476,7 +472,6 @@ var _ = Describe("Lock endpoints", func() {
 			lockHTTPBody("lock-1"),
 		)
 		pushes := shimPushCount(countFile)
-		fmt.Printf("lost-reply branch: no lock fields -> status=%d pushes=%d\n", rec.Code, pushes)
 		Expect(rec.Code).To(Equal(http.StatusConflict))
 		Expect(lockHTTPErrorCode(rec)).To(Equal("LOCK_CONFLICT"))
 		Expect(pushes).To(BeNumerically("<=", 5))
@@ -503,7 +498,7 @@ var _ = Describe("Lock endpoints", func() {
 		fetchedHead := remoteHeadOf(f.bare)
 		Expect(result.HeadSHA).To(Equal(fetchedHead))
 
-		// The lock is gone and a repeat take is idempotent with the fetched head.
+		// The release cleared the lock: the fetched file carries no lock_ fields.
 		Expect(
 			remoteFileAt(f.bare, "refs/heads/main", "25 Tasks/task.md"),
 		).NotTo(ContainSubstring("lock_"))

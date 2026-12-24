@@ -89,7 +89,8 @@ Statuses:
 | `400` | Invalid body or path |
 | `404` | Task file absent at the fetched head |
 | `409` | Live lock blocks the take: `error.code` `LOCK_HELD`, with top-level `lock_id`, `lock_valid_until` and `lock_keys` of the blocking lock |
-| `409` | Attempts exhausted: `error.code` `LOCK_CONFLICT` |
+| `409` | Attempts exhausted, or `lock_valid_until` passed between retry attempts: `error.code` `LOCK_CONFLICT` |
+| `413` | Request body too large |
 | `422` | Task file has no `---` frontmatter block: `error.code` `MISSING_FRONTMATTER` |
 | `503` | Repository has no remote, the fetch fails, or a push fails for a non-rejection reason and the outcome cannot be resolved |
 

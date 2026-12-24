@@ -1204,11 +1204,11 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 // SIGTERM shutdown flush — waits only until its context ends instead of
 // blocking behind the flush for minutes.
 func (g *git) lockWithContext(ctx context.Context) error {
-	start := time.Now()
+	start := g.currentDateTimeGetter.Now()
 	if err := g.mu.Lock(ctx); err != nil {
 		return err
 	}
-	recordLockWaitForContext(ctx, time.Since(start))
+	recordLockWaitForContext(ctx, time.Since(time.Time(start)))
 	return nil
 }
 
@@ -1217,12 +1217,12 @@ func (g *git) lockWithContext(ctx context.Context) error {
 // commit and push never wait behind a queued ordinary-write flush. The wait is
 // recorded into the context's pushTiming for the four-part push metric.
 func (g *git) lockPriorityWithContextContended(ctx context.Context) (bool, error) {
-	start := time.Now()
+	start := g.currentDateTimeGetter.Now()
 	contended, err := g.mu.LockPriorityWithContended(ctx)
 	if err != nil {
 		return contended, err
 	}
-	recordLockWaitForContext(ctx, time.Since(start))
+	recordLockWaitForContext(ctx, time.Since(time.Time(start)))
 	return contended, nil
 }
 
