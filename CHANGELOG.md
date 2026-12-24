@@ -12,6 +12,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - feat: add the task-file lock path (`POST`, `DELETE`, `GET /api/v1/locks/{path}`) with one-commit-on-fetched-head lock commits, mutex-free per-request read refs, a tolerant live-lock sibling scan, and per-attempt repository mutex and clock handling
 - feat: add the ordinary-write lock-field guard (`422`, `LOCK_FIELDS_READONLY`) and remote-wins lock-field conflict resolution for the YAML and vault-api merge resolvers
+- feat: keep the live-lock check in a per-folder in-memory index that does a full read only at the first check or when the old head is gone, and otherwise reads only the files changed since the last checked head
 
 ## v0.49.8
 

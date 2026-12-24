@@ -11,6 +11,7 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,6 +33,10 @@ type LockFields struct {
 	LockKeys       []string `json:"lock_keys"        yaml:"lock_keys"`
 	Status         string   `json:"status"           yaml:"status"`
 	Phase          string   `json:"phase"            yaml:"phase"`
+	// lenient marks fields read line by line from an unparseable frontmatter
+	// that carried a lock_id line. A lenient lock is live (fail closed) even
+	// when its lock_id value could not be read.
+	lenient bool
 }
 
 // LockRequest is the POST /api/v1/locks/{path} request body.
@@ -479,6 +484,15 @@ func isLenientLockLive(fields LockFields, now time.Time) bool {
 	return !validUntil.Add(lockSkewMargin).Before(now)
 }
 
+// indexedLockLive reports whether an indexed lock is live at now. A lenient
+// lock (unparseable sibling frontmatter with a lock_id line) fails closed.
+func indexedLockLive(fields LockFields, now time.Time) bool {
+	if fields.lenient {
+		return isLenientLockLive(fields, now)
+	}
+	return isLockLive(fields, now)
+}
+
 // withLockFields replaces the five lock fields in content's frontmatter with
 // the given values, leaving every other byte identical.
 func withLockFields(content []byte, fields LockFields) ([]byte, error) {
@@ -642,13 +656,15 @@ func liveFolder(path string) string {
 	return filepath.Dir(path)
 }
 
-// listLiveFolderFiles lists the direct *.md children of folder at head.
+// listLiveFolderFiles lists the direct *.md children of folder at head as
+// repo-relative paths. The listing uses -z so unusual names (spaces,
+// non-ASCII) are emitted verbatim instead of C-quoted.
 func (g *git) listLiveFolderFiles(ctx context.Context, head, folder string) ([]string, error) {
 	tree := head
 	if folder != "." && folder != "" {
 		tree = head + ":" + folder
 	}
-	out, err := g.runCmdOutput(ctx, g.repoPath, "ls-tree", "--name-only", tree)
+	out, err := g.runCmdOutput(ctx, g.repoPath, "ls-tree", "--name-only", "-z", tree)
 	if err != nil {
 		return nil, errors.Wrapf(
 			ctx,
@@ -660,9 +676,13 @@ func (g *git) listLiveFolderFiles(ctx context.Context, head, folder string) ([]s
 		)
 	}
 	names := make([]string, 0)
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		name := strings.TrimSpace(line)
+	for _, part := range strings.Split(string(out), "\x00") {
+		name := strings.TrimSpace(part)
 		if name == "" || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		if folder != "." && folder != "" {
+			names = append(names, path.Join(folder, name))
 			continue
 		}
 		names = append(names, name)
@@ -670,130 +690,16 @@ func (g *git) listLiveFolderFiles(ctx context.Context, head, folder string) ([]s
 	return names, nil
 }
 
-// liveFolderLock is one sibling page's lock state from the live folder scan.
-// lenient marks a page whose frontmatter was unparseable but which carried a
-// lock_id line; its liveness ignores an empty lock_id (fail closed).
-type liveFolderLock struct {
-	fields  LockFields
-	lenient bool
-}
-
 // liveLocksInFolder returns the lock fields of every direct *.md child of
-// folder at head, keyed by path. A sibling whose frontmatter cannot be parsed
-// never fails the scan: pages without a lock_id line are skipped (counted in
-// one warning per head), while a page with a lock_id line is treated as a live
-// lock for its leniently parsed lock_keys.
+// folder at head that carries lock fields, keyed by repo-relative path. The
+// result comes from the per-folder in-memory lock index: a full read on the
+// first check or when the old checked head is unusable, otherwise only the
+// files changed since the last checked head are read.
 func (g *git) liveLocksInFolder(
 	ctx context.Context,
 	head, folder string,
-) (map[string]liveFolderLock, error) {
-	names, err := g.listLiveFolderFiles(ctx, head, folder)
-	if err != nil {
-		return nil, err
-	}
-	locks := make(map[string]liveFolderLock, len(names))
-	skipped := 0
-	for _, name := range names {
-		filePath := name
-		if folder != "." && folder != "" {
-			filePath = folder + "/" + name
-		}
-		lock, hasLock, skip, err := g.readLiveFolderLock(ctx, head, filePath)
-		if err != nil {
-			return nil, err
-		}
-		if skip {
-			skipped++
-			continue
-		}
-		if hasLock {
-			locks[filePath] = lock
-		}
-	}
-	if skipped > 0 {
-		g.warnSkippedUnreadablePages(ctx, head, folder, skipped)
-	}
-	return locks, nil
-}
-
-// readLiveFolderLock reads one sibling page's lock state. It returns hasLock
-// false for a page with no frontmatter or no lock fields, skip true for an
-// unreadable page with no lock_id line, and an error only for a git read
-// failure.
-func (g *git) readLiveFolderLock(
-	ctx context.Context,
-	head, filePath string,
-) (lock liveFolderLock, hasLock, skip bool, err error) {
-	content, err := g.showFileAt(ctx, head, filePath)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return lock, false, false, nil
-		}
-		return lock, false, false, err
-	}
-	fields, hasFM, parseErr := parseLockFields(content)
-	if parseErr == nil {
-		if !hasFM {
-			return lock, false, false, nil
-		}
-		return liveFolderLock{fields: fields}, true, false, nil
-	}
-	lenientFields, lenientHasFM, hasLockIDLine := parseLockFieldsLenient(content)
-	if !lenientHasFM || !hasLockIDLine {
-		return lock, false, lenientHasFM, nil
-	}
-	if len(lenientFields.LockKeys) == 0 {
-		g.warnUnreadableSiblingLockKeys(ctx, head, filePath)
-	}
-	return liveFolderLock{fields: lenientFields, lenient: true}, true, false, nil
-}
-
-// warnSkippedUnreadablePages logs one warning per head for unreadable sibling
-// pages that carry no lock fields.
-func (g *git) warnSkippedUnreadablePages(
-	ctx context.Context,
-	head, folder string,
-	count int,
-) {
-	g.skipWarnMu.Lock()
-	alreadyLogged := g.lastSkipWarnHead == head
-	if !alreadyLogged {
-		g.lastSkipWarnHead = head
-	}
-	g.skipWarnMu.Unlock()
-	if alreadyLogged {
-		return
-	}
-	slog.WarnContext(
-		ctx,
-		"git-rest: unreadable task pages without lock fields skipped",
-		"folder",
-		folder,
-		"head",
-		head,
-		"count",
-		count,
-	)
-}
-
-// warnUnreadableSiblingLockKeys logs one warning per head for a sibling page
-// whose lock_id line is present but whose lock_keys could not be read.
-func (g *git) warnUnreadableSiblingLockKeys(ctx context.Context, head, filePath string) {
-	g.skipWarnMu.Lock()
-	alreadyLogged := g.lastUnreadableKeysWarnHead == head
-	if !alreadyLogged {
-		g.lastUnreadableKeysWarnHead = head
-	}
-	g.skipWarnMu.Unlock()
-	if alreadyLogged {
-		return
-	}
-	slog.WarnContext(
-		ctx,
-		"git-rest: sibling page with unreadable lock keys blocks only itself",
-		"path",
-		filePath,
-	)
+) (map[string]LockFields, error) {
+	return g.lockIndexOrInit().check(ctx, g.lockIndexDeps(), head, folder)
 }
 
 // fileModeAt returns the tree entry mode of path at parent, defaulting to
@@ -1123,16 +1029,12 @@ func (g *git) checkTakeBlockers(
 		if filePath == path {
 			continue
 		}
-		live := isLockLive(lock.fields, now)
-		if lock.lenient {
-			live = isLenientLockLive(lock.fields, now)
-		}
-		if live && lockKeysIntersect(lock.fields.LockKeys, request.LockKeys) {
+		if indexedLockLive(lock, now) && lockKeysIntersect(lock.LockKeys, request.LockKeys) {
 			g.recordLockOutcome(ctx, lockResultHeld)
 			return LockResult{}, false, &LockHeldError{
-				LockID:         lock.fields.LockID,
-				LockValidUntil: lock.fields.LockValidUntil,
-				LockKeys:       lock.fields.LockKeys,
+				LockID:         lock.LockID,
+				LockValidUntil: lock.LockValidUntil,
+				LockKeys:       lock.LockKeys,
 			}
 		}
 	}

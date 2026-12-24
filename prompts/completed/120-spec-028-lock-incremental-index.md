@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Implemented the incremental per-folder live-lock index with tolerant sibling parsing, production git-backed deps, a test handle, a 40,496-file fixture covering AC11, and stabilized an existing flaky flush test; make precommit exits 0.
+execution_id: 157bed2e-a848-5d87-b16b-181fbb7b742c-exec-120-spec-028-lock-incremental-index
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:08Z"
+started: "2026-12-24T09:20:29Z"
+completed: "2026-12-24T10:29:14Z"
 ---
 
 # Incremental live-lock index

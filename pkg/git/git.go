@@ -333,6 +333,7 @@ func New(
 		lockFetchTimeout:      gitOptions.LockFetchTimeout,
 		cluster:               gitOptions.Cluster,
 		lockBackoff:           gitOptions.lockBackoff,
+		lockIndex:             newLockIndex(),
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -364,11 +365,9 @@ type git struct {
 	cluster               string
 	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
 	lockBackoff func(attempt int) time.Duration
-	// skipWarnMu guards lastSkipWarnHead and lastUnreadableKeysWarnHead, the
-	// heads at which the live-folder scan last logged its per-head warnings.
-	skipWarnMu                 sync.Mutex
-	lastSkipWarnHead           string
-	lastUnreadableKeysWarnHead string
+	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
+	// guards the folder map; production callers hold g.mu.
+	lockIndex *lockIndex
 	// remoteHeadMu guards lastRemoteHead, the served branch head recorded after
 	// every successful fetch of the served branch and every successful lock push.
 	remoteHeadMu   sync.Mutex

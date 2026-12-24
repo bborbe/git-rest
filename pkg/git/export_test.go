@@ -193,3 +193,104 @@ func YAMLBaseKeySetForTest(
 func ParseLockFieldsForTest(content []byte) (LockFields, bool, error) {
 	return parseLockFields(content)
 }
+
+// LockIndexTestHandle drives a *lockIndex from external tests with a counting
+// readFile and the production git-backed deps. Test builds only.
+type LockIndexTestHandle struct {
+	index     *lockIndex
+	deps      lockIndexDeps
+	reads     *int
+	fullReads int
+}
+
+// NewLockIndexTestHandle builds an index wired to the production git-backed
+// deps for repoPath, wrapping readFile to increment reads on each call.
+// Test builds only.
+func NewLockIndexTestHandle(repoPath string, reads *int) *LockIndexTestHandle {
+	g := &git{repoPath: repoPath}
+	index := newLockIndex()
+	g.lockIndex = index
+	h := &LockIndexTestHandle{index: index, reads: reads}
+	deps := g.lockIndexDeps()
+	h.deps = deps
+	readFile := deps.readFile
+	h.deps.readFile = func(ctx context.Context, head, path string) ([]byte, error) {
+		if h.reads != nil {
+			*h.reads++
+		}
+		return readFile(ctx, head, path)
+	}
+	listFolder := deps.listFolder
+	h.deps.listFolder = func(ctx context.Context, head, folder string) ([]string, error) {
+		h.fullReads++
+		return listFolder(ctx, head, folder)
+	}
+	return h
+}
+
+// Check runs one index check for folder at fetchedHead. Test builds only.
+func (h *LockIndexTestHandle) Check(
+	ctx context.Context,
+	fetchedHead, folder string,
+) (map[string]LockFields, error) {
+	return h.index.check(ctx, h.deps, fetchedHead, folder)
+}
+
+// FullReads returns how many full reads the handle has performed. Test builds
+// only.
+func (h *LockIndexTestHandle) FullReads() int {
+	return h.fullReads
+}
+
+// SetFolderHeadForTest overwrites the folder entry's checked head (creating
+// the entry when absent) so tests can exercise the unknown-head rebuild
+// branch. Test builds only.
+func (h *LockIndexTestHandle) SetFolderHeadForTest(folder, head string) {
+	h.index.mu.Lock()
+	defer h.index.mu.Unlock()
+	if h.index.folders == nil {
+		h.index.folders = make(map[string]*folderLockIndex)
+	}
+	entry := h.index.folders[folder]
+	if entry == nil {
+		entry = &folderLockIndex{locks: make(map[string]LockFields)}
+		h.index.folders[folder] = entry
+	}
+	entry.head = head
+}
+
+// FolderEntryForTest returns the folder's checked head and stored lock map.
+// Test builds only.
+func (h *LockIndexTestHandle) FolderEntryForTest(
+	folder string,
+) (string, map[string]LockFields) {
+	h.index.mu.Lock()
+	defer h.index.mu.Unlock()
+	entry := h.index.folders[folder]
+	if entry == nil {
+		return "", nil
+	}
+	return entry.head, copyLockMap(entry.locks)
+}
+
+// SetDepsForTest replaces the handle's deps (nil entries keep the production
+// wiring) so tests can inject read/list/diff failures. Test builds only.
+func (h *LockIndexTestHandle) SetDepsForTest(
+	readFile func(ctx context.Context, head, path string) ([]byte, error),
+	listFolder func(ctx context.Context, head, folder string) ([]string, error),
+	changedPaths func(ctx context.Context, from, to string) ([]string, error),
+	headUsable func(ctx context.Context, oldHead, newHead string) bool,
+) {
+	if readFile != nil {
+		h.deps.readFile = readFile
+	}
+	if listFolder != nil {
+		h.deps.listFolder = listFolder
+	}
+	if changedPaths != nil {
+		h.deps.changedPaths = changedPaths
+	}
+	if headUsable != nil {
+		h.deps.headUsable = headUsable
+	}
+}

@@ -330,6 +330,11 @@ func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	if !landed {
 		t.Fatal("background flush did not land after WriteFile returned")
 	}
+	// Wait for the background flush to release the repository mutex so no git
+	// subprocess still writes under the temp dir when it is cleaned up.
+	if err := client.FlushPending(context.Background()); err != nil {
+		t.Fatalf("wait for background flush: %v", err)
+	}
 }
 
 // TestFlushDeadlineCut proves a flush that cannot finish is cut at its own
