@@ -57,6 +57,7 @@ vaults:
 | `image.pullPolicy` | `Always` | puller keeps mutable tags fresh; use `IfNotPresent` for pinned semver |
 | `image.pullSecrets` | `[]` | private registry pull secrets |
 | `logLevel` | `"2"` | glog `-v` level |
+| `cluster` | `""` | `CLUSTER` env — cluster label for the push and lock-attempt metrics. Empty omits the variable (git-rest default `unknown`) |
 | `pullInterval` | `"30s"` | puller fetch+rebase interval |
 | `pullTimeout` | `"60s"` | `PULL_TIMEOUT` — per-pull timeout. A quoted duration string; `"0s"` disables. Overridable per vault with `vaults[].pullTimeout` |
 | `flushTimeout` | `"10m"` | `FLUSH_TIMEOUT` — budget for the pre-pull flush, independent of `pullTimeout` (the retry fetch after a rejected push can take minutes). Overridable per vault with `vaults[].flushTimeout` |
@@ -67,7 +68,8 @@ vaults:
 | `resources` | 20m/50Mi → 500m/256Mi | per-vault container resources |
 | `keel.enabled` | `false` | keel registry-poll auto-redeploy |
 | `alerts.enabled` | `false` | quant Alert CRs (needs the CRD) |
-| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, quarantineBacklogThreshold?, pullTimeout?, flushTimeout?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
+| `vaults[]` | `[]` | `{name, repoUrl, writeMode?, lockEnabled?, quarantineBacklogThreshold?, pullTimeout?, flushTimeout?, existingSecret? \| secret{}, storage{size,storageClassName}, vaultApi?}` |
+| `vaults[].lockEnabled` | `false` | renders `LOCK_ENABLED=true` for this vault only; default off renders no env (git-rest default false) |
 | `vaults[].pullTimeout` | `""` (top-level `pullTimeout`) | per-vault override of `PULL_TIMEOUT`; a quoted duration string, e.g. `"120s"` |
 | `vaults[].flushTimeout` | `""` (top-level `flushTimeout`) | per-vault override of `FLUSH_TIMEOUT`; a quoted duration string, e.g. `"20m"` |
 | `vaults[].quarantineBacklogThreshold` | `0` | quarantined files a vault tolerates before the `quarantine-backlog-warning` alert fires. Default `0` alerts on any quarantined file; raise it to tolerate a known by-design backlog. `0` is indistinguishable from unset because Helm's `default` treats `0` as empty, so the default must stay `0` |
