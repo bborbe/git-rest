@@ -13,6 +13,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -251,16 +253,35 @@ func lockFieldKeyOf(line string) (string, bool) {
 	return "", false
 }
 
-// isLockFieldContinuation reports whether line continues a block value of the
-// preceding lock field key.
+// isLockFieldContinuation reports whether line belongs to the lock field block
+// above it: any line that is not itself a top-level frontmatter key. Blank
+// lines, comments, list items and a closing bracket at column 0 all belong to
+// the field.
 func isLockFieldContinuation(line string) bool {
-	if len(line) == 0 {
+	return !isTopLevelKeyLine(line)
+}
+
+// isTopLevelKeyLine reports whether line is a top-level frontmatter key line:
+// not indented, not a list item, comment, closing bracket or explicit-key
+// marker, and shaped like a mapping key.
+func isTopLevelKeyLine(line string) bool {
+	lineNoCR := strings.TrimSuffix(line, "\r")
+	if lineNoCR == "" || lineNoCR[0] == ' ' || lineNoCR[0] == '\t' {
 		return false
 	}
-	if line[0] == ' ' || line[0] == '\t' {
+	switch lineNoCR[0] {
+	case '#', ']', '}', '?':
+		return false
+	case ':':
+		// A column-0 line starting with ':' is a broken or explicit-key line,
+		// never a continuation of a block value.
 		return true
 	}
-	return line == "-" || strings.HasPrefix(line, "- ")
+	if lineNoCR == "-" || strings.HasPrefix(lineNoCR, "- ") {
+		return false
+	}
+	_, _, ok := frontmatterKeyLine(lineNoCR)
+	return ok
 }
 
 // yamlQuotedScalar renders value as a double-quoted YAML scalar on one line.
@@ -391,22 +412,11 @@ func parseLockFieldsLenient(
 		case "lock_valid_until":
 			fields.LockValidUntil = unquoteYAMLScalar(value)
 		case "lock_keys":
-			if strings.TrimSpace(value) != "" {
-				fields.LockKeys = parseYAMLFlowSequence(value)
-				continue
-			}
-			var keys []string
 			j := i + 1
-			for j < closing && isLockFieldContinuation(lines[j]) {
-				item := strings.TrimSpace(strings.TrimSuffix(lines[j], "\r"))
-				if strings.HasPrefix(item, "- ") {
-					keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(item[2:])))
-				}
+			for j < closing && !isTopLevelKeyLine(lines[j]) {
 				j++
 			}
-			if len(keys) > 0 {
-				fields.LockKeys = keys
-			}
+			fields.LockKeys = parseLockKeysLenient(value, lines[i+1:j])
 			i = j - 1
 		case "status":
 			fields.Status = unquoteYAMLScalar(value)
@@ -418,6 +428,33 @@ func parseLockFieldsLenient(
 		}
 	}
 	return fields, hasFrontmatter, hasLockIDLine
+}
+
+// parseLockKeysLenient reads a lock_keys value and its continuation lines up
+// to the next top-level key: a flow list (single- or multi-line) or a block
+// list of "- item" lines. Unreadable content yields no keys, so the page is
+// held only for itself.
+func parseLockKeysLenient(value string, continuation []string) []string {
+	trimmedValue := strings.TrimSpace(strings.TrimSuffix(value, "\r"))
+	if strings.HasPrefix(trimmedValue, "[") {
+		parts := make([]string, 0, len(continuation)+1)
+		parts = append(parts, trimmedValue)
+		for _, line := range continuation {
+			parts = append(parts, strings.TrimSpace(strings.TrimSuffix(line, "\r")))
+		}
+		return parseYAMLFlowSequence(strings.Join(parts, " "))
+	}
+	if trimmedValue != "" {
+		return parseYAMLFlowSequence(trimmedValue)
+	}
+	keys := make([]string, 0, len(continuation))
+	for _, line := range continuation {
+		item := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if strings.HasPrefix(item, "- ") {
+			keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(item[2:])))
+		}
+	}
+	return keys
 }
 
 // frontmatterKeyLine splits a top-level frontmatter key line into key and raw
@@ -564,25 +601,82 @@ func withLockFields(content []byte, fields LockFields) ([]byte, error) {
 
 // removeLockFieldLines returns the frontmatter lines with the five lock field
 // keys and their continuations removed, plus the index of the first removal.
+// removeLockFieldLines returns the frontmatter lines with the five lock field
+// keys and everything that belongs to them removed, plus the index of the
+// first removal. For parseable frontmatter the line range of each lock field
+// comes from the parsed YAML node positions (the key line through the line
+// before the next top-level key); for unparseable frontmatter the field runs
+// until the next top-level key line.
 func removeLockFieldLines(lines []string, closing int) ([]string, int) {
+	remove, ok := lockFieldLineMask(lines, closing)
+	if !ok {
+		remove = lockFieldLineMaskByLine(lines, closing)
+	}
 	fm := make([]string, 0, closing-1)
 	insertAt := -1
-	i := 1
-	for i < closing {
-		if _, isLock := lockFieldKeyOf(lines[i]); isLock {
+	for i := 1; i < closing; i++ {
+		if remove[i] {
 			if insertAt < 0 {
 				insertAt = len(fm)
-			}
-			i++
-			for i < closing && isLockFieldContinuation(lines[i]) {
-				i++
 			}
 			continue
 		}
 		fm = append(fm, lines[i])
-		i++
 	}
 	return fm, insertAt
+}
+
+// lockFieldLineMask marks the frontmatter lines belonging to the five known
+// lock fields using the parsed YAML node positions: from the key line to the
+// line before the next top-level key. ok is false when the frontmatter does
+// not parse as a mapping.
+func lockFieldLineMask(lines []string, closing int) (map[int]bool, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:closing], "\n")), &doc); err != nil {
+		return nil, false
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		return map[int]bool{}, true
+	}
+	mapping := doc.Content[0]
+	if mapping.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	remove := map[int]bool{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if !isKnownLockFieldKey(mapping.Content[i].Value) {
+			continue
+		}
+		start := mapping.Content[i].Line
+		end := closing
+		if i+2 < len(mapping.Content) {
+			end = mapping.Content[i+2].Line
+		}
+		for line := start; line < end && line < closing; line++ {
+			remove[line] = true
+		}
+	}
+	return remove, true
+}
+
+// lockFieldLineMaskByLine marks lock field lines in unparseable frontmatter:
+// the key line and every line after it until the next top-level key line.
+func lockFieldLineMaskByLine(lines []string, closing int) map[int]bool {
+	remove := map[int]bool{}
+	for i := 1; i < closing; i++ {
+		if _, isLock := lockFieldKeyOf(lines[i]); !isLock {
+			continue
+		}
+		j := i + 1
+		for j < closing && !isTopLevelKeyLine(lines[j]) {
+			j++
+		}
+		for k := i; k < j; k++ {
+			remove[k] = true
+		}
+		i = j - 1
+	}
+	return remove
 }
 
 // withoutLockFields removes the five named lock fields from content's
@@ -602,6 +696,101 @@ func withoutLockFields(content []byte) ([]byte, error) {
 	result = append(result, fm...)
 	result = append(result, lines[closing:]...)
 	return []byte(strings.Join(result, "\n")), nil
+}
+
+// rewriteReleasedContent removes the five lock fields from content and
+// verifies the rewrite, refusing when the result is not readable or changed
+// other fields.
+func rewriteReleasedContent(ctx context.Context, content []byte) ([]byte, error) {
+	newContent, err := withoutLockFields(content)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "remove lock fields")
+	}
+	if err := verifyLockRewrite(ctx, content, newContent, nil); err != nil {
+		return nil, err
+	}
+	return newContent, nil
+}
+
+// verifyLockRewrite parses before and after and reports whether the rewrite
+// left the intended lock fields and every other frontmatter field and the body
+// unchanged. want nil means the five lock fields must be absent (release).
+func verifyLockRewrite(ctx context.Context, before, after []byte, want *LockFields) error {
+	afterFields, afterHasFM, afterErr := parseLockFields(after)
+	if afterErr != nil || !afterHasFM {
+		return errors.Wrapf(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock rewrite left unreadable frontmatter: %v",
+			afterErr,
+		)
+	}
+	if want == nil {
+		if lockFieldsPresentFive(afterFields) {
+			return errors.Wrap(
+				ctx,
+				ErrLockFieldsReadonly,
+				"lock rewrite left lock fields behind",
+			)
+		}
+	} else if !sameLockFields(afterFields, *want) {
+		return errors.Wrap(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock rewrite produced different lock fields",
+		)
+	}
+	beforeOther, beforeOK := nonLockFrontmatterFields(before)
+	afterOther, afterOK := nonLockFrontmatterFields(after)
+	if !beforeOK || !afterOK || !reflect.DeepEqual(beforeOther, afterOther) {
+		return errors.Wrap(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock rewrite changed other frontmatter fields",
+		)
+	}
+	_, beforeBody, beforeFM := splitFrontmatter(string(before))
+	_, afterBody, afterFM := splitFrontmatter(string(after))
+	if !beforeFM || !afterFM || beforeBody != afterBody {
+		return errors.Wrap(ctx, ErrLockFieldsReadonly, "lock rewrite changed the body")
+	}
+	return nil
+}
+
+// lockFieldsPresentFive reports whether any of the five lock fields is set.
+func lockFieldsPresentFive(fields LockFields) bool {
+	return fields.LockCluster != "" ||
+		fields.LockJob != "" ||
+		fields.LockID != "" ||
+		fields.LockValidUntil != "" ||
+		len(fields.LockKeys) > 0
+}
+
+// sameLockFields reports whether two parsed field sets carry the same five
+// lock values.
+func sameLockFields(a, b LockFields) bool {
+	return a.LockCluster == b.LockCluster &&
+		a.LockJob == b.LockJob &&
+		a.LockID == b.LockID &&
+		a.LockValidUntil == b.LockValidUntil &&
+		slices.Equal(a.LockKeys, b.LockKeys)
+}
+
+// nonLockFrontmatterFields decodes the frontmatter into a map and drops the
+// five known lock fields, leaving every other field for comparison.
+func nonLockFrontmatterFields(content []byte) (map[string]any, bool) {
+	frontmatter, _, ok := splitFrontmatter(string(content))
+	if !ok {
+		return nil, false
+	}
+	out := map[string]any{}
+	if err := yaml.Unmarshal([]byte(frontmatter), &out); err != nil {
+		return nil, false
+	}
+	for _, key := range lockFieldKeys {
+		delete(out, key)
+	}
+	return out, true
 }
 
 // validateLockRequest validates the caller-visible fields of a take request.
@@ -991,15 +1180,19 @@ func (g *git) takeLockAttempt(
 	if err != nil || !proceed {
 		return result, false, err
 	}
-	newContent, err := withLockFields(content, LockFields{
+	intended := LockFields{
 		LockCluster:    request.LockCluster,
 		LockJob:        request.LockJob,
 		LockID:         request.LockID,
 		LockValidUntil: request.LockValidUntil,
 		LockKeys:       request.LockKeys,
-	})
+	}
+	newContent, err := withLockFields(content, intended)
 	if err != nil {
 		return LockResult{}, false, errors.Wrap(ctx, err, "apply lock fields")
+	}
+	if err := verifyLockRewrite(ctx, content, newContent, &intended); err != nil {
+		return LockResult{}, false, err
 	}
 	commit, err := g.commitOnHead(ctx, head, path, newContent, "git-rest: lock "+path)
 	if err != nil {
@@ -1297,9 +1490,9 @@ func (g *git) releaseLockAttempt(
 			path,
 		)
 	}
-	newContent, err := withoutLockFields(content)
+	newContent, err := rewriteReleasedContent(ctx, content)
 	if err != nil {
-		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "remove lock fields")
+		return LockReleaseResult{}, false, err
 	}
 	commit, err := g.commitOnHead(ctx, head, path, newContent, "git-rest: release "+path)
 	if err != nil {
