@@ -722,7 +722,7 @@ func (g *git) pushClaimRef(ctx context.Context, key, expectedSHA, sha string) er
 	ref := "refs/" + key
 	lease := "--force-with-lease=" + ref + ":" + expectedSHA
 	start := g.currentDateTimeGetter.Now()
-	out, err := g.runCmdRaw(ctx, g.repoPath, "push", lease, "origin", sha+":"+ref)
+	out, err := g.runPushOnce(ctx, "push", lease, "origin", sha+":"+ref)
 	g.metrics.ObserveGitOperation("push", time.Since(time.Time(start)).Seconds())
 	if err == nil {
 		return nil

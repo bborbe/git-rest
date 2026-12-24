@@ -33,6 +33,13 @@ type FakeMetrics struct {
 		arg2 string
 		arg3 string
 	}
+	IncLockAttemptStub        func(string, string, string)
+	incLockAttemptMutex       sync.RWMutex
+	incLockAttemptArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 string
+	}
 	IncMergeOutcomeStub        func(string)
 	incMergeOutcomeMutex       sync.RWMutex
 	incMergeOutcomeArgsForCall []struct {
@@ -84,6 +91,34 @@ type FakeMetrics struct {
 	observeGitOperationArgsForCall []struct {
 		arg1 string
 		arg2 float64
+	}
+	ObservePushBytesSentStub        func(string, string, float64)
+	observePushBytesSentMutex       sync.RWMutex
+	observePushBytesSentArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}
+	ObservePushGitRunStub        func(string, string, float64)
+	observePushGitRunMutex       sync.RWMutex
+	observePushGitRunArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}
+	ObservePushLockWaitStub        func(string, string, float64)
+	observePushLockWaitMutex       sync.RWMutex
+	observePushLockWaitArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}
+	ObservePushReplyStub        func(string, string, float64)
+	observePushReplyMutex       sync.RWMutex
+	observePushReplyArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 float64
 	}
 	SetQuarantinedBacklogStub        func(int)
 	setQuarantinedBacklogMutex       sync.RWMutex
@@ -242,6 +277,40 @@ func (fake *FakeMetrics) IncHTTPRequestArgsForCall(i int) (string, string, strin
 	fake.incHTTPRequestMutex.RLock()
 	defer fake.incHTTPRequestMutex.RUnlock()
 	argsForCall := fake.incHTTPRequestArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeMetrics) IncLockAttempt(arg1 string, arg2 string, arg3 string) {
+	fake.incLockAttemptMutex.Lock()
+	fake.incLockAttemptArgsForCall = append(fake.incLockAttemptArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.IncLockAttemptStub
+	fake.recordInvocation("IncLockAttempt", []interface{}{arg1, arg2, arg3})
+	fake.incLockAttemptMutex.Unlock()
+	if stub != nil {
+		fake.IncLockAttemptStub(arg1, arg2, arg3)
+	}
+}
+
+func (fake *FakeMetrics) IncLockAttemptCallCount() int {
+	fake.incLockAttemptMutex.RLock()
+	defer fake.incLockAttemptMutex.RUnlock()
+	return len(fake.incLockAttemptArgsForCall)
+}
+
+func (fake *FakeMetrics) IncLockAttemptCalls(stub func(string, string, string)) {
+	fake.incLockAttemptMutex.Lock()
+	defer fake.incLockAttemptMutex.Unlock()
+	fake.IncLockAttemptStub = stub
+}
+
+func (fake *FakeMetrics) IncLockAttemptArgsForCall(i int) (string, string, string) {
+	fake.incLockAttemptMutex.RLock()
+	defer fake.incLockAttemptMutex.RUnlock()
+	argsForCall := fake.incLockAttemptArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
@@ -557,6 +626,142 @@ func (fake *FakeMetrics) ObserveGitOperationArgsForCall(i int) (string, float64)
 	defer fake.observeGitOperationMutex.RUnlock()
 	argsForCall := fake.observeGitOperationArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeMetrics) ObservePushBytesSent(arg1 string, arg2 string, arg3 float64) {
+	fake.observePushBytesSentMutex.Lock()
+	fake.observePushBytesSentArgsForCall = append(fake.observePushBytesSentArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}{arg1, arg2, arg3})
+	stub := fake.ObservePushBytesSentStub
+	fake.recordInvocation("ObservePushBytesSent", []interface{}{arg1, arg2, arg3})
+	fake.observePushBytesSentMutex.Unlock()
+	if stub != nil {
+		fake.ObservePushBytesSentStub(arg1, arg2, arg3)
+	}
+}
+
+func (fake *FakeMetrics) ObservePushBytesSentCallCount() int {
+	fake.observePushBytesSentMutex.RLock()
+	defer fake.observePushBytesSentMutex.RUnlock()
+	return len(fake.observePushBytesSentArgsForCall)
+}
+
+func (fake *FakeMetrics) ObservePushBytesSentCalls(stub func(string, string, float64)) {
+	fake.observePushBytesSentMutex.Lock()
+	defer fake.observePushBytesSentMutex.Unlock()
+	fake.ObservePushBytesSentStub = stub
+}
+
+func (fake *FakeMetrics) ObservePushBytesSentArgsForCall(i int) (string, string, float64) {
+	fake.observePushBytesSentMutex.RLock()
+	defer fake.observePushBytesSentMutex.RUnlock()
+	argsForCall := fake.observePushBytesSentArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeMetrics) ObservePushGitRun(arg1 string, arg2 string, arg3 float64) {
+	fake.observePushGitRunMutex.Lock()
+	fake.observePushGitRunArgsForCall = append(fake.observePushGitRunArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}{arg1, arg2, arg3})
+	stub := fake.ObservePushGitRunStub
+	fake.recordInvocation("ObservePushGitRun", []interface{}{arg1, arg2, arg3})
+	fake.observePushGitRunMutex.Unlock()
+	if stub != nil {
+		fake.ObservePushGitRunStub(arg1, arg2, arg3)
+	}
+}
+
+func (fake *FakeMetrics) ObservePushGitRunCallCount() int {
+	fake.observePushGitRunMutex.RLock()
+	defer fake.observePushGitRunMutex.RUnlock()
+	return len(fake.observePushGitRunArgsForCall)
+}
+
+func (fake *FakeMetrics) ObservePushGitRunCalls(stub func(string, string, float64)) {
+	fake.observePushGitRunMutex.Lock()
+	defer fake.observePushGitRunMutex.Unlock()
+	fake.ObservePushGitRunStub = stub
+}
+
+func (fake *FakeMetrics) ObservePushGitRunArgsForCall(i int) (string, string, float64) {
+	fake.observePushGitRunMutex.RLock()
+	defer fake.observePushGitRunMutex.RUnlock()
+	argsForCall := fake.observePushGitRunArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeMetrics) ObservePushLockWait(arg1 string, arg2 string, arg3 float64) {
+	fake.observePushLockWaitMutex.Lock()
+	fake.observePushLockWaitArgsForCall = append(fake.observePushLockWaitArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}{arg1, arg2, arg3})
+	stub := fake.ObservePushLockWaitStub
+	fake.recordInvocation("ObservePushLockWait", []interface{}{arg1, arg2, arg3})
+	fake.observePushLockWaitMutex.Unlock()
+	if stub != nil {
+		fake.ObservePushLockWaitStub(arg1, arg2, arg3)
+	}
+}
+
+func (fake *FakeMetrics) ObservePushLockWaitCallCount() int {
+	fake.observePushLockWaitMutex.RLock()
+	defer fake.observePushLockWaitMutex.RUnlock()
+	return len(fake.observePushLockWaitArgsForCall)
+}
+
+func (fake *FakeMetrics) ObservePushLockWaitCalls(stub func(string, string, float64)) {
+	fake.observePushLockWaitMutex.Lock()
+	defer fake.observePushLockWaitMutex.Unlock()
+	fake.ObservePushLockWaitStub = stub
+}
+
+func (fake *FakeMetrics) ObservePushLockWaitArgsForCall(i int) (string, string, float64) {
+	fake.observePushLockWaitMutex.RLock()
+	defer fake.observePushLockWaitMutex.RUnlock()
+	argsForCall := fake.observePushLockWaitArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeMetrics) ObservePushReply(arg1 string, arg2 string, arg3 float64) {
+	fake.observePushReplyMutex.Lock()
+	fake.observePushReplyArgsForCall = append(fake.observePushReplyArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 float64
+	}{arg1, arg2, arg3})
+	stub := fake.ObservePushReplyStub
+	fake.recordInvocation("ObservePushReply", []interface{}{arg1, arg2, arg3})
+	fake.observePushReplyMutex.Unlock()
+	if stub != nil {
+		fake.ObservePushReplyStub(arg1, arg2, arg3)
+	}
+}
+
+func (fake *FakeMetrics) ObservePushReplyCallCount() int {
+	fake.observePushReplyMutex.RLock()
+	defer fake.observePushReplyMutex.RUnlock()
+	return len(fake.observePushReplyArgsForCall)
+}
+
+func (fake *FakeMetrics) ObservePushReplyCalls(stub func(string, string, float64)) {
+	fake.observePushReplyMutex.Lock()
+	defer fake.observePushReplyMutex.Unlock()
+	fake.ObservePushReplyStub = stub
+}
+
+func (fake *FakeMetrics) ObservePushReplyArgsForCall(i int) (string, string, float64) {
+	fake.observePushReplyMutex.RLock()
+	defer fake.observePushReplyMutex.RUnlock()
+	argsForCall := fake.observePushReplyArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *FakeMetrics) SetQuarantinedBacklog(arg1 int) {

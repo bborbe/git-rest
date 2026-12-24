@@ -15,6 +15,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 - feat: keep the live-lock check in a per-folder in-memory index that does a full read only at the first check or when the old head is gone, and otherwise reads only the files changed since the last checked head
 - feat: serve lock takes and releases ahead of queued ordinary writes with a priority-aware repository mutex, so a lock commit is never batched into the coalesced pending-write flush
 - perf: read the whole live folder through one `git cat-file --batch` process on a lock-index full read and log the read duration, so the first check after a restart no longer holds the repository mutex for minutes
+- feat: record the four-part push metric (lock wait, git run, bytes sent, reply) with `cluster` and `branch` labels for every push, and count lock-attempt outcomes in `git_rest_lock_attempts_total` by result (`won`, `rejected`, `held`, `exhausted`, `lost_reply`)
 
 ## v0.50.0
 

@@ -156,9 +156,18 @@ func (g *git) now() time.Time {
 }
 
 // recordLockOutcome records one lock-attempt outcome for the lock-attempt
-// counter. Prompt 5 wires git_rest_lock_attempts_total; until then it is a
-// no-op.
-func (g *git) recordLockOutcome(_ context.Context, _ string) {}
+// counter, labelled with the configured cluster and the served branch.
+func (g *git) recordLockOutcome(ctx context.Context, result string) {
+	cluster := g.cluster
+	if cluster == "" {
+		cluster = "unknown"
+	}
+	branch := "unknown"
+	if b, err := g.servedBranch(ctx); err == nil && b != "" {
+		branch = b
+	}
+	g.metrics.IncLockAttempt(cluster, branch, result)
+}
 
 // recordRemoteHead records the last known served branch head.
 func (g *git) recordRemoteHead(sha string) {
@@ -833,6 +842,7 @@ func (g *git) sleepLockBackoff(ctx context.Context, attempt int) error {
 // TakeLock takes a lock on path by committing the five lock fields on the
 // fetched remote head and pushing without force.
 func (g *git) TakeLock(ctx context.Context, path string, request LockRequest) (LockResult, error) {
+	ctx, _ = withPushTiming(ctx)
 	if !g.lockEnabled {
 		return LockResult{}, errors.Wrap(ctx, ErrLockUnavailable, "lock path disabled")
 	}
@@ -1142,6 +1152,7 @@ func (g *git) ReleaseLock(
 	path string,
 	lockID string,
 ) (LockReleaseResult, error) {
+	ctx, _ = withPushTiming(ctx)
 	if !g.lockEnabled {
 		return LockReleaseResult{}, errors.Wrap(ctx, ErrLockUnavailable, "lock path disabled")
 	}

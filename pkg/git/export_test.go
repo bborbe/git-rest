@@ -210,6 +210,12 @@ func ParseLockFieldsForTest(content []byte) (LockFields, bool, error) {
 	return parseLockFields(content)
 }
 
+// ParsePushBytesSentForTest exposes parsePushBytesSent to the external test
+// package. Test builds only.
+func ParsePushBytesSentForTest(line string) (float64, bool) {
+	return parsePushBytesSent(line)
+}
+
 // HoldRepoLockForTest acquires the repository mutex as an ordinary waiter and
 // returns a function that releases it. Test builds only.
 func HoldRepoLockForTest(g Git) func() {

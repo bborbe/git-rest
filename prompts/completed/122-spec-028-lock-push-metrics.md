@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Implemented the four-part push metric (lock wait, git run, bytes sent, reply) labelled by cluster and branch for every push path, added the git_rest_lock_attempts_total counter by result, and covered AC10/AC16 with tests.
+execution_id: 4e3ff782-f253-59bb-8190-b06c9cb8474e-exec-122-spec-028-lock-push-metrics
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:12Z"
+started: "2026-12-24T11:45:30Z"
+completed: "2026-12-24T12:15:18Z"
 ---
 
 # Four-part push metric and lock-attempt counter
