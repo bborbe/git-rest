@@ -64,6 +64,13 @@ func SleepPushBackoffForTest(ctx context.Context, attempt int) error {
 	return sleepPushBackoff(ctx, attempt)
 }
 
+// WithLockBackoffForTest overrides the lock-path retry backoff. Test builds only.
+func WithLockBackoffForTest(fn func(attempt int) time.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.lockBackoff = fn
+	}
+}
+
 // NewGitWithClaimOrigin returns a Git whose claim-ref listing talks to origin
 // instead of the git binary. Test builds only.
 func NewGitWithClaimOrigin(origin ClaimOrigin) Git {

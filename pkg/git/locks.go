@@ -6,6 +6,8 @@ package git
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	stderrors "errors"
 	"log/slog"
 	"os"
@@ -19,13 +21,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// LockFields are the five lock fields stored in a task file's YAML frontmatter.
+// LockFields are the five lock fields stored in a task file's YAML frontmatter,
+// plus the task file's status and phase read alongside them. Status and phase
+// are never written or removed by the lock path.
 type LockFields struct {
 	LockCluster    string   `json:"lock_cluster"     yaml:"lock_cluster"`
 	LockJob        string   `json:"lock_job"         yaml:"lock_job"`
 	LockID         string   `json:"lock_id"          yaml:"lock_id"`
 	LockValidUntil string   `json:"lock_valid_until" yaml:"lock_valid_until"`
 	LockKeys       []string `json:"lock_keys"        yaml:"lock_keys"`
+	Status         string   `json:"status"           yaml:"status"`
+	Phase          string   `json:"phase"            yaml:"phase"`
 }
 
 // LockRequest is the POST /api/v1/locks/{path} request body.
@@ -41,6 +47,8 @@ type LockRequest struct {
 type LockResult struct {
 	LockID         string `json:"lock_id"`
 	LockValidUntil string `json:"lock_valid_until"`
+	Status         string `json:"status"`
+	Phase          string `json:"phase"`
 	HeadSHA        string `json:"head_sha"`
 }
 
@@ -53,6 +61,9 @@ type LockReleaseResult struct {
 type LockState struct {
 	LockID         string `json:"lock_id"`
 	LockValidUntil string `json:"lock_valid_until"`
+	LockJob        string `json:"lock_job"`
+	Status         string `json:"status"`
+	Phase          string `json:"phase"`
 	HeadSHA        string `json:"head_sha"`
 }
 
@@ -305,11 +316,132 @@ func readLockField(key string, value *yaml.Node, fields *LockFields) {
 				fields.LockKeys = append(fields.LockKeys, item.Value)
 			}
 		}
+	case "status":
+		fields.Status = value.Value
+	case "phase":
+		fields.Phase = value.Value
 	default:
 		if strings.HasPrefix(key, "lock_") {
 			slog.Warn("git-rest: unknown lock field ignored", "key", key)
 		}
 	}
+}
+
+// parseLockFieldsLenient reads the lock fields and status/phase from a task
+// file's frontmatter line by line when the frontmatter is not valid YAML. It
+// reports whether a frontmatter block exists and whether a lock_id line is
+// present at all, independent of whether its value is readable (fail closed).
+func parseLockFieldsLenient(
+	content []byte,
+) (fields LockFields, hasFrontmatter, hasLockIDLine bool) {
+	fields = LockFields{LockKeys: []string{}}
+	lines := strings.Split(string(content), "\n")
+	closing, ok := frontmatterLineBounds(lines)
+	if !ok {
+		return fields, false, false
+	}
+	hasFrontmatter = true
+	for i := 1; i < closing; i++ {
+		key, value, isKey := frontmatterKeyLine(lines[i])
+		if !isKey {
+			continue
+		}
+		switch key {
+		case "lock_cluster":
+			fields.LockCluster = unquoteYAMLScalar(value)
+		case "lock_job":
+			fields.LockJob = unquoteYAMLScalar(value)
+		case "lock_id":
+			hasLockIDLine = true
+			fields.LockID = unquoteYAMLScalar(value)
+		case "lock_valid_until":
+			fields.LockValidUntil = unquoteYAMLScalar(value)
+		case "lock_keys":
+			if strings.TrimSpace(value) != "" {
+				fields.LockKeys = parseYAMLFlowSequence(value)
+				continue
+			}
+			var keys []string
+			j := i + 1
+			for j < closing && isLockFieldContinuation(lines[j]) {
+				item := strings.TrimSpace(strings.TrimSuffix(lines[j], "\r"))
+				if strings.HasPrefix(item, "- ") {
+					keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(item[2:])))
+				}
+				j++
+			}
+			if len(keys) > 0 {
+				fields.LockKeys = keys
+			}
+			i = j - 1
+		case "status":
+			fields.Status = unquoteYAMLScalar(value)
+		case "phase":
+			fields.Phase = unquoteYAMLScalar(value)
+		default:
+			// Unknown lock_* keys are ignored; lock field format drift must not
+			// fail the scan.
+		}
+	}
+	return fields, hasFrontmatter, hasLockIDLine
+}
+
+// frontmatterKeyLine splits a top-level frontmatter key line into key and raw
+// value. Indented lines and lines without a colon are not key lines.
+func frontmatterKeyLine(line string) (string, string, bool) {
+	lineNoCR := strings.TrimSuffix(line, "\r")
+	if len(lineNoCR) == 0 || lineNoCR[0] == ' ' || lineNoCR[0] == '\t' {
+		return "", "", false
+	}
+	idx := strings.Index(lineNoCR, ":")
+	if idx < 0 {
+		return "", "", false
+	}
+	key := strings.TrimSpace(lineNoCR[:idx])
+	value := strings.TrimSpace(lineNoCR[idx+1:])
+	return key, value, true
+}
+
+// unquoteYAMLScalar removes YAML scalar quoting and escapes from a raw value.
+func unquoteYAMLScalar(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		var out string
+		if err := yaml.Unmarshal([]byte(value), &out); err == nil {
+			return out
+		}
+		return value[1 : len(value)-1]
+	}
+	if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
+		return strings.ReplaceAll(value[1:len(value)-1], "''", "'")
+	}
+	return value
+}
+
+// parseYAMLFlowSequence parses a YAML flow sequence value into strings. It
+// returns an empty list when the value cannot be read.
+func parseYAMLFlowSequence(value string) []string {
+	trimmed := strings.TrimSpace(value)
+	var keys []string
+	if err := yaml.Unmarshal([]byte(trimmed), &keys); err == nil {
+		if keys == nil {
+			return []string{}
+		}
+		return keys
+	}
+	if !strings.HasPrefix(trimmed, "[") || !strings.HasSuffix(trimmed, "]") {
+		return []string{}
+	}
+	inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	if inner == "" {
+		return []string{}
+	}
+	parts := strings.Split(inner, ",")
+	keys = make([]string, 0, len(parts))
+	for _, part := range parts {
+		keys = append(keys, unquoteYAMLScalar(strings.TrimSpace(part)))
+	}
+	return keys
 }
 
 // warnUnparseableLockUntil logs an unparseable lock_valid_until value.
@@ -332,6 +464,13 @@ func isLockLive(fields LockFields, now time.Time) bool {
 	if fields.LockID == "" {
 		return false
 	}
+	return isLenientLockLive(fields, now)
+}
+
+// isLenientLockLive reports whether a leniently parsed lock is live at now. It
+// does not require a non-empty lock_id: the caller has already established that
+// a lock_id line was present, so a missing or unparseable validity is live.
+func isLenientLockLive(fields LockFields, now time.Time) bool {
 	validUntil, err := time.Parse(time.RFC3339, fields.LockValidUntil)
 	if err != nil {
 		return true
@@ -530,38 +669,130 @@ func (g *git) listLiveFolderFiles(ctx context.Context, head, folder string) ([]s
 	return names, nil
 }
 
+// liveFolderLock is one sibling page's lock state from the live folder scan.
+// lenient marks a page whose frontmatter was unparseable but which carried a
+// lock_id line; its liveness ignores an empty lock_id (fail closed).
+type liveFolderLock struct {
+	fields  LockFields
+	lenient bool
+}
+
 // liveLocksInFolder returns the lock fields of every direct *.md child of
-// folder at head, keyed by path.
+// folder at head, keyed by path. A sibling whose frontmatter cannot be parsed
+// never fails the scan: pages without a lock_id line are skipped (counted in
+// one warning per head), while a page with a lock_id line is treated as a live
+// lock for its leniently parsed lock_keys.
 func (g *git) liveLocksInFolder(
 	ctx context.Context,
 	head, folder string,
-) (map[string]LockFields, error) {
+) (map[string]liveFolderLock, error) {
 	names, err := g.listLiveFolderFiles(ctx, head, folder)
 	if err != nil {
 		return nil, err
 	}
-	locks := make(map[string]LockFields, len(names))
+	locks := make(map[string]liveFolderLock, len(names))
+	skipped := 0
 	for _, name := range names {
 		filePath := name
 		if folder != "." && folder != "" {
 			filePath = folder + "/" + name
 		}
-		content, showErr := g.showFileAt(ctx, head, filePath)
-		if showErr != nil {
-			if errors.Is(showErr, ErrNotFound) {
-				continue
-			}
-			return nil, showErr
+		lock, hasLock, skip, err := g.readLiveFolderLock(ctx, head, filePath)
+		if err != nil {
+			return nil, err
 		}
-		fields, hasFM, parseErr := parseLockFields(content)
-		if parseErr != nil {
-			return nil, errors.Wrapf(ctx, parseErr, "parse lock fields of %s", filePath)
+		if skip {
+			skipped++
+			continue
 		}
-		if hasFM {
-			locks[filePath] = fields
+		if hasLock {
+			locks[filePath] = lock
 		}
 	}
+	if skipped > 0 {
+		g.warnSkippedUnreadablePages(ctx, head, folder, skipped)
+	}
 	return locks, nil
+}
+
+// readLiveFolderLock reads one sibling page's lock state. It returns hasLock
+// false for a page with no frontmatter or no lock fields, skip true for an
+// unreadable page with no lock_id line, and an error only for a git read
+// failure.
+func (g *git) readLiveFolderLock(
+	ctx context.Context,
+	head, filePath string,
+) (lock liveFolderLock, hasLock, skip bool, err error) {
+	content, err := g.showFileAt(ctx, head, filePath)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return lock, false, false, nil
+		}
+		return lock, false, false, err
+	}
+	fields, hasFM, parseErr := parseLockFields(content)
+	if parseErr == nil {
+		if !hasFM {
+			return lock, false, false, nil
+		}
+		return liveFolderLock{fields: fields}, true, false, nil
+	}
+	lenientFields, lenientHasFM, hasLockIDLine := parseLockFieldsLenient(content)
+	if !lenientHasFM || !hasLockIDLine {
+		return lock, false, lenientHasFM, nil
+	}
+	if len(lenientFields.LockKeys) == 0 {
+		g.warnUnreadableSiblingLockKeys(ctx, head, filePath)
+	}
+	return liveFolderLock{fields: lenientFields, lenient: true}, true, false, nil
+}
+
+// warnSkippedUnreadablePages logs one warning per head for unreadable sibling
+// pages that carry no lock fields.
+func (g *git) warnSkippedUnreadablePages(
+	ctx context.Context,
+	head, folder string,
+	count int,
+) {
+	g.skipWarnMu.Lock()
+	alreadyLogged := g.lastSkipWarnHead == head
+	if !alreadyLogged {
+		g.lastSkipWarnHead = head
+	}
+	g.skipWarnMu.Unlock()
+	if alreadyLogged {
+		return
+	}
+	slog.WarnContext(
+		ctx,
+		"git-rest: unreadable task pages without lock fields skipped",
+		"folder",
+		folder,
+		"head",
+		head,
+		"count",
+		count,
+	)
+}
+
+// warnUnreadableSiblingLockKeys logs one warning per head for a sibling page
+// whose lock_id line is present but whose lock_keys could not be read.
+func (g *git) warnUnreadableSiblingLockKeys(ctx context.Context, head, filePath string) {
+	g.skipWarnMu.Lock()
+	alreadyLogged := g.lastUnreadableKeysWarnHead == head
+	if !alreadyLogged {
+		g.lastUnreadableKeysWarnHead = head
+	}
+	g.skipWarnMu.Unlock()
+	if alreadyLogged {
+		return
+	}
+	slog.WarnContext(
+		ctx,
+		"git-rest: sibling page with unreadable lock keys blocks only itself",
+		"path",
+		filePath,
+	)
 }
 
 // fileModeAt returns the tree entry mode of path at parent, defaulting to
@@ -692,6 +923,23 @@ func (g *git) lockWithContextContended(ctx context.Context) (bool, error) {
 	}
 }
 
+// sleepLockBackoff waits for the lock-path retry backoff, using the injected
+// lockBackoff override when set and pushBackoff otherwise.
+func (g *git) sleepLockBackoff(ctx context.Context, attempt int) error {
+	delay := pushBackoff(attempt)
+	if g.lockBackoff != nil {
+		delay = g.lockBackoff(attempt)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // TakeLock takes a lock on path by committing the five lock fields on the
 // fetched remote head and pushing without force.
 func (g *git) TakeLock(ctx context.Context, path string, request LockRequest) (LockResult, error) {
@@ -707,14 +955,8 @@ func (g *git) TakeLock(ctx context.Context, path string, request LockRequest) (L
 	if !g.hasRemote(ctx) {
 		return LockResult{}, errors.Wrap(ctx, ErrNoRemote, "no origin remote configured")
 	}
-	contended, err := g.lockWithContextContended(ctx)
-	if err != nil {
-		return LockResult{}, errors.Wrap(ctx, err, "take lock repository lock")
-	}
-	defer g.mu.Unlock()
-	if contended {
-		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
-	}
+	// servedBranch only reads the current branch (symbolic-ref --short HEAD),
+	// so it is resolved once before the attempt loop without the mutex.
 	branch, err := g.servedBranch(ctx)
 	if err != nil {
 		return LockResult{}, err
@@ -722,18 +964,24 @@ func (g *git) TakeLock(ctx context.Context, path string, request LockRequest) (L
 	return g.takeLockAttempts(ctx, branch, path, request)
 }
 
-// takeLockAttempts runs the bounded take attempt loop.
+// takeLockAttempts runs the bounded take attempt loop. The repository mutex is
+// held only for one attempt; the backoff sleep between attempts happens
+// outside it, and now is re-read at the start of every attempt.
 func (g *git) takeLockAttempts(
 	ctx context.Context,
 	branch, path string,
 	request LockRequest,
 ) (LockResult, error) {
-	now := g.now()
 	for attempt := 1; attempt <= lockPushMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return LockResult{}, errors.Wrap(ctx, err, "take lock cancelled")
 		}
-		result, retry, err := g.takeLockAttempt(ctx, branch, path, request, attempt, now)
+		now := g.now()
+		validUntil, parseErr := time.Parse(time.RFC3339, request.LockValidUntil)
+		if parseErr != nil || !validUntil.After(now) {
+			return LockResult{}, errors.Wrap(ctx, ErrLockConflict, "lock_valid_until has passed")
+		}
+		result, retry, err := g.takeLockAttemptLocked(ctx, branch, path, request, attempt, now)
 		if err != nil {
 			return LockResult{}, err
 		}
@@ -741,13 +989,33 @@ func (g *git) takeLockAttempts(
 			return result, nil
 		}
 		if attempt < lockPushMaxAttempts {
-			if err := sleepPushBackoff(ctx, attempt+1); err != nil {
+			if err := g.sleepLockBackoff(ctx, attempt+1); err != nil {
 				return LockResult{}, errors.Wrap(ctx, err, "take lock backoff cancelled")
 			}
 		}
 	}
 	g.recordLockOutcome(ctx, lockResultExhausted)
 	return LockResult{}, errors.Wrap(ctx, ErrLockConflict, "lock attempts exhausted")
+}
+
+// takeLockAttemptLocked acquires the repository mutex for one attempt and
+// releases it when the attempt returns.
+func (g *git) takeLockAttemptLocked(
+	ctx context.Context,
+	branch, path string,
+	request LockRequest,
+	attempt int,
+	now time.Time,
+) (LockResult, bool, error) {
+	contended, err := g.lockWithContextContended(ctx)
+	if err != nil {
+		return LockResult{}, false, errors.Wrap(ctx, err, "take lock repository lock")
+	}
+	defer g.mu.Unlock()
+	if contended {
+		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
+	}
+	return g.takeLockAttempt(ctx, branch, path, request, attempt, now)
 }
 
 // takeLockAttempt performs one fetch-check-commit-push attempt. The boolean
@@ -782,7 +1050,13 @@ func (g *git) takeLockAttempt(
 	if err != nil || !proceed {
 		return result, false, err
 	}
-	newContent, err := withLockFields(content, LockFields(request))
+	newContent, err := withLockFields(content, LockFields{
+		LockCluster:    request.LockCluster,
+		LockJob:        request.LockJob,
+		LockID:         request.LockID,
+		LockValidUntil: request.LockValidUntil,
+		LockKeys:       request.LockKeys,
+	})
 	if err != nil {
 		return LockResult{}, false, errors.Wrap(ctx, err, "apply lock fields")
 	}
@@ -797,6 +1071,8 @@ func (g *git) takeLockAttempt(
 		return LockResult{
 			LockID:         request.LockID,
 			LockValidUntil: request.LockValidUntil,
+			Status:         fields.Status,
+			Phase:          fields.Phase,
 			HeadSHA:        commit,
 		}, false, nil
 	}
@@ -826,6 +1102,8 @@ func (g *git) checkTakeBlockers(
 			return LockResult{
 				LockID:         own.LockID,
 				LockValidUntil: own.LockValidUntil,
+				Status:         own.Status,
+				Phase:          own.Phase,
 				HeadSHA:        head,
 			}, false, nil
 		}
@@ -840,16 +1118,20 @@ func (g *git) checkTakeBlockers(
 	if err != nil {
 		return LockResult{}, false, err
 	}
-	for filePath, fields := range locks {
+	for filePath, lock := range locks {
 		if filePath == path {
 			continue
 		}
-		if isLockLive(fields, now) && lockKeysIntersect(fields.LockKeys, request.LockKeys) {
+		live := isLockLive(lock.fields, now)
+		if lock.lenient {
+			live = isLenientLockLive(lock.fields, now)
+		}
+		if live && lockKeysIntersect(lock.fields.LockKeys, request.LockKeys) {
 			g.recordLockOutcome(ctx, lockResultHeld)
 			return LockResult{}, false, &LockHeldError{
-				LockID:         fields.LockID,
-				LockValidUntil: fields.LockValidUntil,
-				LockKeys:       fields.LockKeys,
+				LockID:         lock.fields.LockID,
+				LockValidUntil: lock.fields.LockValidUntil,
+				LockKeys:       lock.fields.LockKeys,
 			}
 		}
 	}
@@ -942,6 +1224,8 @@ func (g *git) resolveLostLockReply(
 		return LockResult{
 			LockID:         request.LockID,
 			LockValidUntil: request.LockValidUntil,
+			Status:         fields.Status,
+			Phase:          fields.Phase,
 			HeadSHA:        head,
 		}, false, nil
 	}
@@ -988,10 +1272,8 @@ func (g *git) ReleaseLock(
 	if !g.hasRemote(ctx) {
 		return LockReleaseResult{}, errors.Wrap(ctx, ErrNoRemote, "no origin remote configured")
 	}
-	if err := g.lockWithContext(ctx); err != nil {
-		return LockReleaseResult{}, errors.Wrap(ctx, err, "release lock repository lock")
-	}
-	defer g.mu.Unlock()
+	// servedBranch only reads the current branch (symbolic-ref --short HEAD),
+	// so it is resolved once before the attempt loop without the mutex.
 	branch, err := g.servedBranch(ctx)
 	if err != nil {
 		return LockReleaseResult{}, err
@@ -999,7 +1281,9 @@ func (g *git) ReleaseLock(
 	return g.releaseLockAttempts(ctx, branch, path, lockID)
 }
 
-// releaseLockAttempts runs the bounded release attempt loop.
+// releaseLockAttempts runs the bounded release attempt loop. The repository
+// mutex is held only for one attempt; the backoff sleep between attempts
+// happens outside it.
 func (g *git) releaseLockAttempts(
 	ctx context.Context,
 	branch, path, lockID string,
@@ -1008,7 +1292,7 @@ func (g *git) releaseLockAttempts(
 		if err := ctx.Err(); err != nil {
 			return LockReleaseResult{}, errors.Wrap(ctx, err, "release lock cancelled")
 		}
-		result, retry, err := g.releaseLockAttempt(ctx, branch, path, lockID, attempt)
+		result, retry, err := g.releaseLockAttemptLocked(ctx, branch, path, lockID, attempt)
 		if err != nil {
 			return LockReleaseResult{}, err
 		}
@@ -1016,12 +1300,30 @@ func (g *git) releaseLockAttempts(
 			return result, nil
 		}
 		if attempt < lockPushMaxAttempts {
-			if err := sleepPushBackoff(ctx, attempt+1); err != nil {
+			if err := g.sleepLockBackoff(ctx, attempt+1); err != nil {
 				return LockReleaseResult{}, errors.Wrap(ctx, err, "release lock backoff cancelled")
 			}
 		}
 	}
 	return LockReleaseResult{}, errors.Wrap(ctx, ErrLockConflict, "release attempts exhausted")
+}
+
+// releaseLockAttemptLocked acquires the repository mutex for one release
+// attempt and releases it when the attempt returns.
+func (g *git) releaseLockAttemptLocked(
+	ctx context.Context,
+	branch, path, lockID string,
+	attempt int,
+) (LockReleaseResult, bool, error) {
+	contended, err := g.lockWithContextContended(ctx)
+	if err != nil {
+		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "release lock repository lock")
+	}
+	defer g.mu.Unlock()
+	if contended {
+		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
+	}
+	return g.releaseLockAttempt(ctx, branch, path, lockID, attempt)
 }
 
 // releaseLockAttempt performs one fetch-check-commit-push release attempt.
@@ -1137,8 +1439,44 @@ func (g *git) resolveLostReleaseReply(
 	return LockReleaseResult{HeadSHA: head}, false, nil
 }
 
-// ReadLock fetches the served branch and returns the lock state of path at the
-// fetched remote head.
+// lockReadRefPrefix is the private ref namespace ReadLock fetches into. Each
+// read uses a unique ref under it and deletes it after the read, so parallel
+// reads never share a ref and never touch shared repository refs.
+const lockReadRefPrefix = "refs/git-rest/lock-read/"
+
+// newLockReadID returns a random per-call id for the private read ref.
+func newLockReadID() (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+// deleteLockReadRef deletes the private read ref, logging a warning on failure.
+// The delete is best effort and never changes the read response.
+func (g *git) deleteLockReadRef(ctx context.Context, ref string) {
+	cleanupCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		g.lockFetchTimeoutOrDefault().Duration(),
+	)
+	defer cancel()
+	if _, err := g.runCmdOutput(cleanupCtx, g.repoPath, "update-ref", "-d", ref); err != nil {
+		slog.WarnContext(
+			ctx,
+			"git-rest: delete lock read ref failed",
+			"ref",
+			ref,
+			"error",
+			err.Error(),
+		)
+	}
+}
+
+// ReadLock fetches the served branch into a private per-call ref and returns
+// the lock state of path at that fetched commit. It takes no repository mutex
+// and writes no shared ref, so it answers while a push or pull holds the
+// repository mutex and parallel reads do not serialize against each other.
 func (g *git) ReadLock(ctx context.Context, path string) (LockState, error) {
 	if !g.lockEnabled {
 		return LockState{}, errors.Wrap(ctx, ErrLockUnavailable, "lock path disabled")
@@ -1149,18 +1487,54 @@ func (g *git) ReadLock(ctx context.Context, path string) (LockState, error) {
 	if !g.hasRemote(ctx) {
 		return LockState{}, errors.Wrap(ctx, ErrNoRemote, "no origin remote configured")
 	}
-	if err := g.lockWithContext(ctx); err != nil {
-		return LockState{}, errors.Wrap(ctx, err, "read lock repository lock")
-	}
-	defer g.mu.Unlock()
 	branch, err := g.servedBranch(ctx)
 	if err != nil {
 		return LockState{}, err
 	}
-	head, err := g.fetchServedBranch(ctx, branch)
+	readID, err := newLockReadID()
 	if err != nil {
-		return LockState{}, err
+		return LockState{}, errors.Wrap(
+			ctx,
+			ErrLockUnavailable,
+			"generate lock read id: "+err.Error(),
+		)
 	}
+	ref := lockReadRefPrefix + readID
+	fetchCtx, cancel := context.WithTimeout(ctx, g.lockFetchTimeoutOrDefault().Duration())
+	_, fetchErr := g.runCmdOutput(
+		fetchCtx,
+		g.repoPath,
+		"fetch",
+		"--no-write-fetch-head",
+		"--refmap=",
+		"origin",
+		"+"+branch+":"+ref,
+	)
+	cancel()
+	if fetchErr != nil {
+		slog.WarnContext(
+			ctx,
+			"git-rest: lock fetch failed",
+			"branch",
+			branch,
+			"error",
+			fetchErr.Error(),
+		)
+		return LockState{}, errors.Wrapf(
+			ctx,
+			ErrLockUnavailable,
+			"fetch origin %s: %v",
+			branch,
+			fetchErr,
+		)
+	}
+	defer g.deleteLockReadRef(ctx, ref)
+	headOut, err := g.runCmdOutput(ctx, g.repoPath, "rev-parse", ref)
+	if err != nil {
+		return LockState{}, errors.Wrapf(ctx, ErrLockUnavailable, "rev-parse %s: %v", ref, err)
+	}
+	head := strings.TrimSpace(string(headOut))
+	g.recordRemoteHead(head)
 	content, err := g.showFileAt(ctx, head, path)
 	if err != nil {
 		return LockState{}, err
@@ -1172,6 +1546,9 @@ func (g *git) ReadLock(ctx context.Context, path string) (LockState, error) {
 	return LockState{
 		LockID:         fields.LockID,
 		LockValidUntil: fields.LockValidUntil,
+		LockJob:        fields.LockJob,
+		Status:         fields.Status,
+		Phase:          fields.Phase,
 		HeadSHA:        head,
 	}, nil
 }

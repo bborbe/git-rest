@@ -6,6 +6,7 @@ package git
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -197,4 +198,149 @@ func TestLockParseInvalidFrontmatterYAML(t *testing.T) {
 	if !errors.Is(err, ErrMissingFrontmatter) {
 		t.Fatalf("expected ErrMissingFrontmatter, got %v", err)
 	}
+}
+
+func TestLockParseLockFieldsLenient(t *testing.T) {
+	for _, test := range lockLenientCases {
+		t.Run(test.name, func(t *testing.T) {
+			fields, hasFM, hasLockID := parseLockFieldsLenient([]byte(test.content))
+			if hasFM != test.wantHasFM {
+				t.Fatalf("hasFrontmatter = %v, want %v", hasFM, test.wantHasFM)
+			}
+			if hasLockID != test.wantHasLockID {
+				t.Fatalf("hasLockIDLine = %v, want %v", hasLockID, test.wantHasLockID)
+			}
+			if !reflect.DeepEqual(fields, test.wantFields) {
+				t.Fatalf("fields = %+v, want %+v", fields, test.wantFields)
+			}
+		})
+	}
+}
+
+type lockLenientCase struct {
+	name          string
+	content       string
+	wantFields    LockFields
+	wantHasFM     bool
+	wantHasLockID bool
+}
+
+var lockLenientCases = []lockLenientCase{
+	{
+		name: "quoted and unquoted scalars with status and phase",
+		content: "---\n" +
+			"title: broken: [\n" +
+			"lock_cluster: nuke\n" +
+			"lock_job: \"job-1\"\n" +
+			"lock_id: 'lock-1'\n" +
+			"lock_valid_until: 2099-01-01T00:00:00Z\n" +
+			"lock_keys: [\"task/one\", 'pr/o/r/1']\n" +
+			"status: in_progress\n" +
+			"phase: \"execution\"\n" +
+			"---\nbody\n",
+		wantFields: LockFields{
+			LockCluster:    "nuke",
+			LockJob:        "job-1",
+			LockID:         "lock-1",
+			LockValidUntil: "2099-01-01T00:00:00Z",
+			LockKeys:       []string{"task/one", "pr/o/r/1"},
+			Status:         "in_progress",
+			Phase:          "execution",
+		},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name: "block list",
+		content: "---\n" +
+			"title: [unclosed\n" +
+			"lock_id: \"lock-2\"\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys:\n" +
+			"  - \"task/two\"\n" +
+			"  - pr/o/r/2\n" +
+			"status: in_progress\n" +
+			"---\nbody\n",
+		wantFields: LockFields{
+			LockID:         "lock-2",
+			LockValidUntil: "2099-01-01T00:00:00Z",
+			LockKeys:       []string{"task/two", "pr/o/r/2"},
+			Status:         "in_progress",
+		},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name: "CRLF lines",
+		content: "---\r\n" +
+			"title: [unclosed\r\n" +
+			"lock_id: \"lock-3\"\r\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\r\n" +
+			"lock_keys:\r\n" +
+			"  - \"task/three\"\r\n" +
+			"status: done\r\n" +
+			"phase: execution\r\n" +
+			"---\r\nbody\r\n",
+		wantFields: LockFields{
+			LockID:         "lock-3",
+			LockValidUntil: "2099-01-01T00:00:00Z",
+			LockKeys:       []string{"task/three"},
+			Status:         "done",
+			Phase:          "execution",
+		},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name: "unknown lock key ignored",
+		content: "---\n" +
+			"title: [unclosed\n" +
+			"lock_id: \"lock-4\"\n" +
+			"lock_extra: ignore-me\n" +
+			"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+			"lock_keys: [\"task/four\"]\n" +
+			"---\nbody\n",
+		wantFields: LockFields{
+			LockID:         "lock-4",
+			LockValidUntil: "2099-01-01T00:00:00Z",
+			LockKeys:       []string{"task/four"},
+		},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name:          "no lock line",
+		content:       "---\ntitle: [unclosed\nstatus: in_progress\n---\nbody\n",
+		wantFields:    LockFields{Status: "in_progress", LockKeys: []string{}},
+		wantHasFM:     true,
+		wantHasLockID: false,
+	},
+	{
+		name:          "empty quoted lock id",
+		content:       "---\ntitle: [unclosed\nlock_id: \"\"\n---\nbody\n",
+		wantFields:    LockFields{LockKeys: []string{}},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name:          "bare lock id line",
+		content:       "---\ntitle: [unclosed\nlock_id:\n---\nbody\n",
+		wantFields:    LockFields{LockKeys: []string{}},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name:          "garbled lock id value",
+		content:       "---\ntitle: [unclosed\nlock_id: [unclosed\n---\nbody\n",
+		wantFields:    LockFields{LockID: "[unclosed", LockKeys: []string{}},
+		wantHasFM:     true,
+		wantHasLockID: true,
+	},
+	{
+		name:          "no frontmatter",
+		content:       "plain body\n",
+		wantFields:    LockFields{LockKeys: []string{}},
+		wantHasFM:     false,
+		wantHasLockID: false,
+	},
 }

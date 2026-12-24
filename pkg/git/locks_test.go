@@ -5,12 +5,16 @@
 package git_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +41,25 @@ func lockTestRequest(id string, keys ...string) git.LockRequest {
 
 func newLockFixture(t *testing.T) (bare, clone string, client git.Git) {
 	t.Helper()
+	return newLockFixtureCore(t, nil, libtime.NewCurrentDateTime())
+}
+
+func newLockFixtureWithFiles(
+	t *testing.T,
+	files map[string]string,
+	options ...git.GitOption,
+) (bare, clone string, client git.Git) {
+	t.Helper()
+	return newLockFixtureCore(t, files, libtime.NewCurrentDateTime(), options...)
+}
+
+func newLockFixtureCore(
+	t *testing.T,
+	files map[string]string,
+	clock libtime.CurrentDateTimeGetter,
+	options ...git.GitOption,
+) (bare, clone string, client git.Git) {
+	t.Helper()
 	root := t.TempDir()
 	bare = filepath.Join(root, "origin.git")
 	mustGit(t, root, "init", "--bare", bare)
@@ -47,7 +70,7 @@ func newLockFixture(t *testing.T) (bare, clone string, client git.Git) {
 	if err := os.MkdirAll(filepath.Join(seed, "25 Tasks"), 0750); err != nil {
 		t.Fatalf("mkdir tasks: %v", err)
 	}
-	taskContent := "---\ntitle: Task One\nphase: execution\n---\n# Task\n\nbody\n"
+	taskContent := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n---\n# Task\n\nbody\n"
 	if err := os.WriteFile(
 		filepath.Join(seed, "25 Tasks", "task.md"),
 		[]byte(taskContent),
@@ -62,6 +85,15 @@ func newLockFixture(t *testing.T) (bare, clone string, client git.Git) {
 	); err != nil {
 		t.Fatalf("write other task: %v", err)
 	}
+	for path, content := range files {
+		fullPath := filepath.Join(seed, path)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
 	mustGit(t, seed, "add", "-A")
 	mustGit(t, seed, "commit", "-m", "init")
 	mustGit(t, seed, "remote", "add", "origin", bare)
@@ -71,14 +103,16 @@ func newLockFixture(t *testing.T) (bare, clone string, client git.Git) {
 	clone = filepath.Join(root, "clone")
 	mustGit(t, root, "clone", bare, clone)
 	configureClaimIdentity(t, clone)
+	allOptions := make([]git.GitOption, 0, 2+len(options))
+	allOptions = append(allOptions, git.WithLockEnabled(true), git.WithCluster("test"))
+	allOptions = append(allOptions, options...)
 	client = git.New(
 		clone,
 		&noopMetrics{},
-		libtime.NewCurrentDateTime(),
+		clock,
 		"",
 		git.NewMarkerResolver(clone),
-		git.WithLockEnabled(true),
-		git.WithCluster("test"),
+		allOptions...,
 	)
 	return bare, clone, client
 }
@@ -390,4 +424,549 @@ func lastPendingCount(t *testing.T, fake *mocks.FakeMetrics) int {
 		return 0
 	}
 	return fake.SetWritePendingArgsForCall(n - 1)
+}
+
+// installRejectFirstLockPushHook installs a pre-receive hook that logs every
+// pushed commit subject and rejects the first lock or release push, creating
+// marker so a test can observe when that rejection happened.
+func installRejectFirstLockPushHook(t *testing.T, bare, marker, logPath string) {
+	t.Helper()
+	hooksDir := filepath.Join(bare, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	hook := "#!/bin/sh\n" +
+		"reject=0\n" +
+		"while read old new ref; do\n" +
+		"  msg=$(git cat-file -p \"$new\" 2>/dev/null | tail -n +6 | head -n 1)\n" +
+		"  echo \"$msg\" >> " + shellQuote(logPath) + "\n" +
+		"  case \"$msg\" in\n" +
+		"    'git-rest: lock '*|'git-rest: release '*)\n" +
+		"      if [ ! -f " + shellQuote(marker) + " ]; then\n" +
+		"        touch " + shellQuote(marker) + "\n" +
+		"        reject=1\n" +
+		"      fi\n" +
+		"      ;;\n" +
+		"  esac\n" +
+		"done\n" +
+		"exit $reject\n"
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatalf("write pre-receive: %v", err)
+	}
+	mustGit(t, bare, "config", "core.hooksPath", "hooks")
+}
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}
+
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return buf
+}
+
+func TestLockTakeSkipsBrokenSiblingsWithoutLockFields(t *testing.T) {
+	broken := "---\ntitle: [unclosed\n---\nbody\n"
+	_, _, client := newLockFixtureWithFiles(t, map[string]string{
+		"25 Tasks/broken1.md": broken,
+		"25 Tasks/broken2.md": broken,
+		"25 Tasks/broken3.md": broken,
+	})
+	if _, err := client.TakeLock(
+		context.Background(),
+		"25 Tasks/task.md",
+		lockTestRequest("lock-1"),
+	); err != nil {
+		t.Fatalf("TakeLock with broken siblings without locks: %v", err)
+	}
+}
+
+func TestLockTakeBlockedByBrokenSiblingWithLiveLock(t *testing.T) {
+	sibling := "---\n" +
+		"title: [unclosed\n" +
+		"lock_id: \"sibling-lock\"\n" +
+		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+		"lock_keys: [\"pr/o/r/1\"]\n" +
+		"---\nbody\n"
+	_, _, client := newLockFixtureWithFiles(t, map[string]string{
+		"25 Tasks/broken.md": sibling,
+	})
+	_, err := client.TakeLock(
+		context.Background(),
+		"25 Tasks/task.md",
+		lockTestRequest("lock-1", "pr/o/r/1"),
+	)
+	var held *git.LockHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("expected LockHeldError, got %v", err)
+	}
+	if held.LockID != "sibling-lock" {
+		t.Fatalf("blocking lock id = %q, want sibling-lock", held.LockID)
+	}
+}
+
+func TestLockTakeBrokenSiblingWithUnreadableKeysBlocksOnlyItself(t *testing.T) {
+	logs := captureSlog(t)
+	sibling := "---\n" +
+		"title: [unclosed\n" +
+		"lock_id: \"sibling-lock\"\n" +
+		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+		"lock_keys: [unclosed\n" +
+		"---\nbody\n"
+	_, _, client := newLockFixtureWithFiles(t, map[string]string{
+		"25 Tasks/broken.md": sibling,
+	})
+	ctx := context.Background()
+	if _, err := client.TakeLock(
+		ctx,
+		"25 Tasks/task.md",
+		lockTestRequest("lock-1"),
+	); err != nil {
+		t.Fatalf("TakeLock on another page blocked by unreadable sibling: %v", err)
+	}
+	if !strings.Contains(
+		logs.String(),
+		"git-rest: sibling page with unreadable lock keys blocks only itself",
+	) {
+		t.Fatalf("missing unreadable-keys warning:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "25 Tasks/broken.md") {
+		t.Fatalf("warning does not name sibling path:\n%s", logs.String())
+	}
+	_, err := client.TakeLock(
+		ctx,
+		"25 Tasks/broken.md",
+		lockTestRequest("lock-2", "task/broken"),
+	)
+	if !errors.Is(err, git.ErrMissingFrontmatter) {
+		t.Fatalf("take of broken page: expected ErrMissingFrontmatter, got %v", err)
+	}
+	var held *git.LockHeldError
+	if errors.As(err, &held) {
+		t.Fatalf("take of broken page returned lock-held error: %v", err)
+	}
+}
+
+func TestLockTakeSkipWarningLoggedOncePerHead(t *testing.T) {
+	logs := captureSlog(t)
+	broken := "---\ntitle: [unclosed\n---\nbody\n"
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{
+			"25 Tasks/broken1.md": broken,
+			"25 Tasks/broken2.md": broken,
+			"25 Tasks/broken3.md": broken,
+		},
+		git.WithLockBackoffForTest(func(int) time.Duration { return time.Millisecond }),
+	)
+	installRejectAllPushHook(t, bare, filepath.Join(t.TempDir(), "rejected.log"))
+	for i := 0; i < 2; i++ {
+		_, err := client.TakeLock(
+			context.Background(),
+			"25 Tasks/task.md",
+			lockTestRequest("lock-1"),
+		)
+		if !errors.Is(err, git.ErrLockConflict) {
+			t.Fatalf("take %d: expected ErrLockConflict, got %v", i, err)
+		}
+	}
+	if got := strings.Count(
+		logs.String(),
+		"unreadable task pages without lock fields skipped",
+	); got != 1 {
+		t.Fatalf("expected 1 skip warning, got %d:\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "count=3") {
+		t.Fatalf("skip warning missing count=3:\n%s", logs.String())
+	}
+}
+
+func TestLockTakeReleasesRepositoryMutexDuringBackoff(t *testing.T) {
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		nil,
+		git.WithLockBackoffForTest(func(int) time.Duration { return 2 * time.Second }),
+	)
+	root := t.TempDir()
+	marker := filepath.Join(root, "first-reject.marker")
+	logPath := filepath.Join(root, "push-order.log")
+	installRejectFirstLockPushHook(t, bare, marker, logPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	type takeOutcome struct {
+		result git.LockResult
+		err    error
+	}
+	done := make(chan takeOutcome, 1)
+	go func() {
+		result, err := client.TakeLock(ctx, "25 Tasks/task.md", lockTestRequest("lock-1"))
+		done <- takeOutcome{result: result, err: err}
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	if err := client.WriteFile(ctx, "ordinary.md", []byte("ordinary\n")); err != nil {
+		t.Fatalf("WriteFile during lock backoff: %v", err)
+	}
+	select {
+	case outcome := <-done:
+		t.Fatalf("TakeLock returned before WriteFile completed: %+v", outcome)
+	default:
+	}
+
+	var outcome takeOutcome
+	select {
+	case outcome = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("timed out waiting for TakeLock retry")
+	}
+	if outcome.err != nil {
+		t.Fatalf("TakeLock: %v", outcome.err)
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read hook log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
+	writeIdx := -1
+	secondLockIdx := -1
+	lockCount := 0
+	for i, line := range lines {
+		if strings.Contains(line, "create ordinary.md") {
+			writeIdx = i
+		}
+		if strings.Contains(line, "lock 25 Tasks/task.md") {
+			lockCount++
+			if lockCount == 2 {
+				secondLockIdx = i
+			}
+		}
+	}
+	if writeIdx < 0 {
+		t.Fatalf("hook log has no WriteFile push:\n%s", logged)
+	}
+	if secondLockIdx < 0 {
+		t.Fatalf("hook log has no second lock push:\n%s", logged)
+	}
+	if writeIdx >= secondLockIdx {
+		t.Fatalf(
+			"WriteFile push (line %d) did not precede second lock push (line %d):\n%s",
+			writeIdx,
+			secondLockIdx,
+			logged,
+		)
+	}
+}
+
+func TestLockTakeStopsWhenValidityExpiresDuringRetries(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	marker := filepath.Join(root, "first-reject.marker")
+	clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+		if _, err := os.Stat(marker); err == nil {
+			return libtime.DateTime(t0.Add(2 * time.Minute))
+		}
+		return libtime.DateTime(t0)
+	})
+	bare, _, client := newLockFixtureCore(
+		t,
+		nil,
+		clock,
+		git.WithLockBackoffForTest(func(int) time.Duration { return time.Millisecond }),
+	)
+	logPath := filepath.Join(root, "push.log")
+	installRejectFirstLockPushHook(t, bare, marker, logPath)
+
+	request := lockTestRequest("lock-1")
+	request.LockValidUntil = t0.Add(time.Minute).Format(time.RFC3339)
+	_, err := client.TakeLock(context.Background(), "25 Tasks/task.md", request)
+	if !errors.Is(err, git.ErrLockConflict) {
+		t.Fatalf("expected ErrLockConflict, got %v", err)
+	}
+	logged, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read hook log: %v", readErr)
+	}
+	lines := strings.FieldsFunc(string(logged), func(r rune) bool { return r == '\n' })
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly 1 push attempt, got %d:\n%s", len(lines), logged)
+	}
+}
+
+func TestLockReadAnswersWhileRepositoryMutexHeld(t *testing.T) {
+	bare, clone, client := newLockFixture(t)
+	marker := installClaimPreReceiveHook(t, bare, 30)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- client.WriteFile(ctx, "ordinary.md", []byte("ordinary\n"))
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	// The sleeping first push has already launched its hook; point the hook
+	// path at an empty value so the second clone's push is not slowed.
+	mustGit(t, bare, "config", "core.hooksPath", "")
+
+	other := filepath.Join(t.TempDir(), "other")
+	mustGit(t, filepath.Dir(other), "clone", bare, other)
+	configureClaimIdentity(t, other)
+	otherClient := git.New(
+		other,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		git.NewMarkerResolver(other),
+		git.WithLockEnabled(true),
+		git.WithCluster("test"),
+	)
+	otherResult, err := otherClient.TakeLock(
+		ctx,
+		"25 Tasks/task.md",
+		lockTestRequest("lock-2"),
+	)
+	if err != nil {
+		t.Fatalf("other TakeLock: %v", err)
+	}
+
+	remoteRefBefore := strings.TrimSpace(
+		mustGit(t, clone, "rev-parse", "refs/remotes/origin/main"),
+	)
+	localHeadBefore := strings.TrimSpace(mustGit(t, clone, "rev-parse", "refs/heads/main"))
+	_, fetchHeadErrBefore := os.Stat(filepath.Join(clone, ".git", "FETCH_HEAD"))
+	fetchHeadPresentBefore := fetchHeadErrBefore == nil
+
+	readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer readCancel()
+	start := time.Now()
+	state, err := client.ReadLock(readCtx, "25 Tasks/task.md")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ReadLock: %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("ReadLock took %s, want <= 10s", elapsed)
+	}
+	if state.LockID != "lock-2" {
+		t.Fatalf("ReadLock lock_id = %q, want lock-2", state.LockID)
+	}
+	if state.HeadSHA != otherResult.HeadSHA {
+		t.Fatalf("ReadLock head = %s, want %s", state.HeadSHA, otherResult.HeadSHA)
+	}
+	assertReadWroteNoSharedRefs(t, clone, remoteRefBefore, localHeadBefore, fetchHeadPresentBefore)
+
+	cancel()
+	select {
+	case <-writeDone:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("slow WriteFile did not stop after cancel")
+	}
+}
+
+// assertReadWroteNoSharedRefs checks that a read left remote-tracking refs,
+// the local branch and FETCH_HEAD unchanged and deleted its private read refs.
+func assertReadWroteNoSharedRefs(
+	t *testing.T,
+	clone, remoteRefBefore, localHeadBefore string,
+	fetchHeadPresentBefore bool,
+) {
+	t.Helper()
+	if got := strings.TrimSpace(
+		mustGit(t, clone, "rev-parse", "refs/remotes/origin/main"),
+	); got != remoteRefBefore {
+		t.Fatalf("ReadLock changed refs/remotes/origin/main: %s -> %s", remoteRefBefore, got)
+	}
+	if got := strings.TrimSpace(
+		mustGit(t, clone, "rev-parse", "refs/heads/main"),
+	); got != localHeadBefore {
+		t.Fatalf("ReadLock changed refs/heads/main: %s -> %s", localHeadBefore, got)
+	}
+	_, fetchHeadErrAfter := os.Stat(filepath.Join(clone, ".git", "FETCH_HEAD"))
+	if fetchHeadPresentBefore != (fetchHeadErrAfter == nil) {
+		t.Fatalf("ReadLock changed FETCH_HEAD presence")
+	}
+	if refs := strings.TrimSpace(
+		mustGit(t, clone, "for-each-ref", "refs/git-rest/lock-read"),
+	); refs != "" {
+		t.Fatalf("private read refs left behind: %s", refs)
+	}
+}
+
+func TestLockReadConcurrent(t *testing.T) {
+	bare, clone, client := newLockFixture(t)
+	marker := installClaimPreReceiveHook(t, bare, 30)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- client.WriteFile(ctx, "ordinary.md", []byte("ordinary\n"))
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	const readers = 8
+	states := make([]git.LockState, readers)
+	errs := make([]error, readers)
+	readCtx, readCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer readCancel()
+	var wg sync.WaitGroup
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			states[i], errs[i] = client.ReadLock(readCtx, "25 Tasks/task.md")
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < readers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("read %d: %v", i, errs[i])
+		}
+		if states[i].HeadSHA == "" {
+			t.Fatalf("read %d returned empty head_sha", i)
+		}
+	}
+	if refs := strings.TrimSpace(
+		mustGit(t, clone, "for-each-ref", "refs/git-rest/lock-read"),
+	); refs != "" {
+		t.Fatalf("private read refs left behind: %s", refs)
+	}
+	cancel()
+	select {
+	case <-writeDone:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("slow WriteFile did not stop after cancel")
+	}
+}
+
+func TestLockReadParallelWhileRemoteAdvances(t *testing.T) {
+	const pushes = 8
+	extra := make(map[string]string, pushes)
+	for i := 0; i < pushes; i++ {
+		extra[fmt.Sprintf("25 Tasks/task-%d.md", i)] = fmt.Sprintf(
+			"---\ntitle: Task %d\nphase: execution\n---\nbody\n",
+			i,
+		)
+	}
+	bare, clone, client := newLockFixtureWithFiles(t, extra)
+	other := filepath.Join(t.TempDir(), "other")
+	mustGit(t, filepath.Dir(other), "clone", bare, other)
+	configureClaimIdentity(t, other)
+	otherClient := git.New(
+		other,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		git.NewMarkerResolver(other),
+		git.WithLockEnabled(true),
+		git.WithCluster("test"),
+	)
+
+	pusherDone := make(chan error, 1)
+	firstPushed := make(chan struct{})
+	go func() {
+		for i := 0; i < pushes; i++ {
+			path := fmt.Sprintf("25 Tasks/task-%d.md", i)
+			req := lockTestRequest(fmt.Sprintf("lock-%d", i), fmt.Sprintf("task/%d", i))
+			if _, err := otherClient.TakeLock(context.Background(), path, req); err != nil {
+				pusherDone <- err
+				return
+			}
+			if i == 0 {
+				close(firstPushed)
+			}
+		}
+		pusherDone <- nil
+	}()
+	select {
+	case <-firstPushed:
+	case err := <-pusherDone:
+		t.Fatalf("pusher ended early: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("timed out waiting for first push")
+	}
+
+	const readers = 8
+	results := make([]lockReadStartResult, readers)
+	var wg sync.WaitGroup
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i] = readLockWithStartHead(context.Background(), bare, client)
+		}(i)
+	}
+	wg.Wait()
+	if err := <-pusherDone; err != nil {
+		t.Fatalf("pusher: %v", err)
+	}
+	for i, result := range results {
+		if result.err != nil {
+			t.Fatalf("read %d: %v", i, result.err)
+		}
+		assertDescendant(t, bare, result.startHead, result.state.HeadSHA, i)
+	}
+	if refs := strings.TrimSpace(
+		mustGit(t, clone, "for-each-ref", "refs/git-rest/lock-read"),
+	); refs != "" {
+		t.Fatalf("private read refs left behind: %s", refs)
+	}
+}
+
+// lockReadStartResult is one concurrent read's start head and result.
+type lockReadStartResult struct {
+	startHead string
+	state     git.LockState
+	err       error
+}
+
+// readLockWithStartHead records the remote head before starting one ReadLock.
+func readLockWithStartHead(
+	ctx context.Context,
+	bare string,
+	client git.Git,
+) lockReadStartResult {
+	out, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/main").Output()
+	if err != nil {
+		return lockReadStartResult{err: err}
+	}
+	startHead := strings.TrimSpace(string(out))
+	state, err := client.ReadLock(ctx, "25 Tasks/task.md")
+	return lockReadStartResult{startHead: startHead, state: state, err: err}
+}
+
+// assertDescendant fails when returnedHead is not equal to or a descendant of
+// startHead in the bare remote.
+func assertDescendant(t *testing.T, bare, startHead, returnedHead string, index int) {
+	t.Helper()
+	out, err := exec.Command(
+		"git",
+		"-C",
+		bare,
+		"merge-base",
+		"--is-ancestor",
+		startHead,
+		returnedHead,
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf(
+			"read %d: returned head %s is not a descendant of start head %s: %v %s",
+			index,
+			returnedHead,
+			startHead,
+			err,
+			out,
+		)
+	}
 }

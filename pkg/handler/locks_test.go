@@ -217,6 +217,8 @@ var _ = Describe("Lock handlers", func() {
 		fakeGit.TakeLockReturns(git.LockResult{
 			LockID:         "lock-1",
 			LockValidUntil: "2099-01-01T00:00:00Z",
+			Status:         "in_progress",
+			Phase:          "execution",
 			HeadSHA:        "abc123",
 		}, nil)
 		rec := serveLockRequest(
@@ -231,6 +233,8 @@ var _ = Describe("Lock handlers", func() {
 		Expect(body).To(Equal(map[string]string{
 			"lock_id":          "lock-1",
 			"lock_valid_until": "2099-01-01T00:00:00Z",
+			"status":           "in_progress",
+			"phase":            "execution",
 			"head_sha":         "abc123",
 		}))
 		_, path, _ := fakeGit.TakeLockArgsForCall(0)
@@ -250,19 +254,25 @@ var _ = Describe("Lock handlers", func() {
 		Expect(lockID).To(Equal("lock-1"))
 	})
 
-	It("returns only the three read fields", func() {
+	It("returns only the six read fields", func() {
 		fakeGit.ReadLockReturns(git.LockState{
 			LockID:         "lock-1",
 			LockValidUntil: "2099-01-01T00:00:00Z",
+			LockJob:        "job-1",
+			Status:         "in_progress",
+			Phase:          "execution",
 			HeadSHA:        "fedcba",
 		}, nil)
 		rec := serveLockRequest(router, http.MethodGet, lockTarget("25 Tasks/task.md"), "")
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		var body map[string]interface{}
 		Expect(json.Unmarshal(rec.Body.Bytes(), &body)).To(Succeed())
-		Expect(body).To(HaveLen(3))
+		Expect(body).To(HaveLen(6))
 		Expect(body).To(HaveKeyWithValue("lock_id", "lock-1"))
 		Expect(body).To(HaveKeyWithValue("lock_valid_until", "2099-01-01T00:00:00Z"))
+		Expect(body).To(HaveKeyWithValue("lock_job", "job-1"))
+		Expect(body).To(HaveKeyWithValue("status", "in_progress"))
+		Expect(body).To(HaveKeyWithValue("phase", "execution"))
 		Expect(body).To(HaveKeyWithValue("head_sha", "fedcba"))
 	})
 })

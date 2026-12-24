@@ -61,7 +61,7 @@ func newLockHTTPFixture(lockEnabled bool) *lockHTTPFixture {
 	runGit(seed, "config", "user.name", "Test")
 	runGit(seed, "checkout", "-b", "main")
 	Expect(os.MkdirAll(filepath.Join(seed, "25 Tasks"), 0o750)).To(Succeed())
-	taskContent := "---\ntitle: Task One\nphase: execution\n---\n# Task\n\nbody\n"
+	taskContent := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n---\n# Task\n\nbody\n"
 	Expect(
 		os.WriteFile(filepath.Join(seed, "25 Tasks", "task.md"), []byte(taskContent), 0o600),
 	).To(Succeed())
@@ -243,6 +243,8 @@ var _ = Describe("Lock endpoints", func() {
 		Expect(json.Unmarshal(rec.Body.Bytes(), &result)).To(Succeed())
 		Expect(result.LockID).To(Equal("lock-1"))
 		Expect(result.LockValidUntil).To(Equal(lockHTTPValidUntil))
+		Expect(result.Status).To(Equal("in_progress"))
+		Expect(result.Phase).To(Equal("execution"))
 		Expect(result.HeadSHA).To(Equal(remoteHeadOf(f.bare)))
 		Expect(result.HeadSHA).NotTo(Equal(baseHead))
 
@@ -265,6 +267,8 @@ var _ = Describe("Lock endpoints", func() {
 		var repeat git.LockResult
 		Expect(json.Unmarshal(rec.Body.Bytes(), &repeat)).To(Succeed())
 		Expect(repeat.HeadSHA).To(Equal(headAfterTake))
+		Expect(repeat.Status).To(Equal("in_progress"))
+		Expect(repeat.Phase).To(Equal("execution"))
 		Expect(remoteHeadOf(f.bare)).To(Equal(headAfterTake))
 	})
 
@@ -319,8 +323,40 @@ var _ = Describe("Lock endpoints", func() {
 		var state git.LockState
 		Expect(json.Unmarshal(rec.Body.Bytes(), &state)).To(Succeed())
 		Expect(state.LockID).To(Equal("other-lock"))
+		Expect(state.LockJob).To(Equal("job-2"))
+		Expect(state.Status).To(Equal("in_progress"))
+		Expect(state.Phase).To(Equal("execution"))
 		Expect(state.HeadSHA).To(Equal(remoteHeadOf(f.bare)))
 	})
+
+	It(
+		"AC1/AC6: status and phase are raw and empty when absent; lock_job empty when unlocked",
+		func() {
+			f := newLockHTTPFixture(true)
+			currentLockRouter = f.router
+
+			rec := serveLockHTTP(http.MethodGet, lockHTTPTarget("25 Tasks/task.md"), "")
+			Expect(rec.Code).To(Equal(http.StatusOK))
+			var unlocked git.LockState
+			Expect(json.Unmarshal(rec.Body.Bytes(), &unlocked)).To(Succeed())
+			Expect(unlocked.LockID).To(BeEmpty())
+			Expect(unlocked.LockJob).To(BeEmpty())
+			Expect(unlocked.Status).To(Equal("in_progress"))
+			Expect(unlocked.Phase).To(Equal("execution"))
+			Expect(unlocked.HeadSHA).To(Equal(remoteHeadOf(f.bare)))
+
+			rec = serveLockHTTP(
+				http.MethodPost,
+				lockHTTPTarget("25 Tasks/other.md"),
+				lockHTTPBody("lock-2"),
+			)
+			Expect(rec.Code).To(Equal(http.StatusOK))
+			var result git.LockResult
+			Expect(json.Unmarshal(rec.Body.Bytes(), &result)).To(Succeed())
+			Expect(result.Status).To(BeEmpty())
+			Expect(result.Phase).To(BeEmpty())
+		},
+	)
 
 	It("AC6: read fails closed with 503 when the remote is unreachable", func() {
 		f := newLockHTTPFixture(true)

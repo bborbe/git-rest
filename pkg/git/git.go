@@ -241,6 +241,9 @@ type GitOptions struct {
 	LockFetchTimeout libtime.Duration
 	// Cluster is the cluster label for the push and lock-attempt metrics.
 	Cluster string
+	// lockBackoff overrides the lock-path retry backoff. Test-only; nil uses
+	// pushBackoff.
+	lockBackoff func(attempt int) time.Duration
 }
 
 // GitOption modifies GitOptions.
@@ -329,6 +332,7 @@ func New(
 		lockEnabled:           gitOptions.LockEnabled,
 		lockFetchTimeout:      gitOptions.LockFetchTimeout,
 		cluster:               gitOptions.Cluster,
+		lockBackoff:           gitOptions.lockBackoff,
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -358,6 +362,13 @@ type git struct {
 	lockEnabled           bool
 	lockFetchTimeout      libtime.Duration
 	cluster               string
+	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
+	lockBackoff func(attempt int) time.Duration
+	// skipWarnMu guards lastSkipWarnHead and lastUnreadableKeysWarnHead, the
+	// heads at which the live-folder scan last logged its per-head warnings.
+	skipWarnMu                 sync.Mutex
+	lastSkipWarnHead           string
+	lastUnreadableKeysWarnHead string
 	// remoteHeadMu guards lastRemoteHead, the served branch head recorded after
 	// every successful fetch of the served branch and every successful lock push.
 	remoteHeadMu   sync.Mutex

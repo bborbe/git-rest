@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Implemented tolerant sibling lock scan, mutex-free per-request ReadLock refs, per-attempt repository mutex/backoff/clock handling, and lock response status/phase/lock_job fields with tests and CHANGELOG entry.
+execution_id: 157bed2e-a848-5d87-b16b-181fbb7b742c-exec-118-spec-028-lock-fixes
+dark-factory-version: dev
 created: "2026-12-23T21:21:00Z"
 queued: "2026-12-24T08:14:01Z"
+started: "2026-12-24T08:26:11Z"
+completed: "2026-12-24T09:02:22Z"
 ---
 
 # Lock path fixes: tolerant sibling scan, mutex-free read, per-attempt backoff release
