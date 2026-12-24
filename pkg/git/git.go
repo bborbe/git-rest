@@ -977,6 +977,15 @@ func (g *git) writeFileLocked(
 		)
 	}
 
+	// Refuse an ordinary write that would set, change or remove a lock_* field
+	// relative to both the file on disk and the last fetched remote head. This
+	// runs before any filesystem mutation, so a refused write leaves the file
+	// byte-identical.
+	if err := g.guardLockFields(ctx, path, content, fileExists); err != nil {
+		g.metrics.IncGitOperationError("write_file")
+		return err
+	}
+
 	// Capture the on-disk state before mutating anything, so a later failure can
 	// restore it without re-reading after the failure.
 	snap := captureWriteSnapshot(fullPath, g.repoPath)

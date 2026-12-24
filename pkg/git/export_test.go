@@ -187,3 +187,9 @@ func YAMLBaseKeySetForTest(
 	r.baseContent = gitBaseContent(repoPath)
 	return r.baseKeySet(ctx, path)
 }
+
+// ParseLockFieldsForTest exposes parseLockFields to the external test package.
+// Test builds only.
+func ParseLockFieldsForTest(content []byte) (LockFields, bool, error) {
+	return parseLockFields(content)
+}

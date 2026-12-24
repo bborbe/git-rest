@@ -44,20 +44,38 @@ const (
 // disk write failure, git add failure) it increments the corresponding failure-category
 // counter, emits a Warningf log line naming the path, and returns ErrConflictResolutionFailed.
 // The caller (the puller) runs `git merge --abort` and surfaces the sentinel.
-func NewYAMLMergeResolver(repoPath string, m metrics.Metrics) ConflictResolver {
+func NewYAMLMergeResolver(
+	repoPath string,
+	m metrics.Metrics,
+	options ...ResolverOption,
+) ConflictResolver {
+	opts := newResolverOptions(options...)
 	return &yamlMergeResolver{
-		repoPath:    repoPath,
-		metrics:     m,
-		sideTimes:   gitMergeSideTimes(repoPath),
-		baseContent: gitBaseContent(repoPath),
+		repoPath:         repoPath,
+		metrics:          m,
+		sideTimes:        gitMergeSideTimes(repoPath),
+		baseContent:      gitBaseContent(repoPath),
+		remoteLockFields: opts.remoteLockFields,
 	}
 }
 
 type yamlMergeResolver struct {
-	repoPath    string
-	metrics     metrics.Metrics
-	sideTimes   func(ctx context.Context) (ours int64, theirs int64, err error)
-	baseContent func(ctx context.Context, path string) (string, error)
+	repoPath         string
+	metrics          metrics.Metrics
+	sideTimes        func(ctx context.Context) (ours int64, theirs int64, err error)
+	baseContent      func(ctx context.Context, path string) (string, error)
+	remoteLockFields bool
+}
+
+// finalContent applies the post-processing shared by both write paths: it
+// normalizes the documented phase alias and, when the lock path is enabled,
+// rewrites the lock_* fields to the remote side's copy verbatim.
+func (r *yamlMergeResolver) finalContent(ctx context.Context, path, content string) string {
+	normalized := string(normalizeTaskPhase(path, []byte(content)))
+	if r.remoteLockFields {
+		return applyRemoteLockFields(ctx, r.repoPath, path, normalized)
+	}
+	return normalized
 }
 
 // Resolve handles each conflicted path in order. The first path that cannot be resolved
@@ -127,9 +145,10 @@ func (r *yamlMergeResolver) resolveOne(ctx context.Context, path string) error {
 		return err
 	}
 	final := spliceConflictRegions(lines, regions, replacements)
+	final = r.finalContent(ctx, path, final)
 
 	// #nosec G703 -- path validated by safePath
-	if err := os.WriteFile(abs, normalizeTaskPhase(path, []byte(final)), 0o600); err != nil {
+	if err := os.WriteFile(abs, []byte(final), 0o600); err != nil {
 		r.metrics.IncResolverFailure(resolverFailureWrite)
 		glog.Warningf("yaml-merge-resolver: write %q: %v", path, err)
 		return errors.Wrap(ctx, ErrConflictResolutionFailed, "write merged file")
@@ -1144,6 +1163,7 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 	replacements = append(replacements, bodyReplacements(bodyRegions)...)
 
 	final := spliceConflictRegions(lines, conflictRegions, replacements)
+	final = r.finalContent(ctx, path, final)
 
 	select {
 	case <-ctx.Done():
@@ -1152,7 +1172,7 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 	}
 
 	// #nosec G703 -- path validated by safePath
-	if writeErr := os.WriteFile(abs, normalizeTaskPhase(path, []byte(final)), 0o600); writeErr != nil {
+	if writeErr := os.WriteFile(abs, []byte(final), 0o600); writeErr != nil {
 		r.metrics.IncResolverFailure(resolverFailureWrite)
 		glog.Warningf("yaml-merge-resolver: write partitioned-resolved %q: %v", path, writeErr)
 		return true, errors.Wrap(

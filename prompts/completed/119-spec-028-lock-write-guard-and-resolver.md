@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Implemented the ordinary-write lock-field guard (422 LOCK_FIELDS_READONLY) and remote-wins lock-field conflict resolution for both merging resolvers, with full unit/integration tests and a CHANGELOG entry.
+execution_id: 157bed2e-a848-5d87-b16b-181fbb7b742c-exec-119-spec-028-lock-write-guard-and-resolver
+dark-factory-version: dev
 created: "2026-12-23T16:54:53Z"
 queued: "2026-12-24T08:14:06Z"
+started: "2026-12-24T09:02:24Z"
+completed: "2026-12-24T09:20:27Z"
 ---
 
 # Ordinary-write lock-field guard and remote-wins conflict resolution

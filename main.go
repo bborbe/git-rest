@@ -290,7 +290,11 @@ func resolveGitSSHCommand(gitSSHCommand, sshKeyPath string) string {
 // behaviour is exactly what it was before the flag existed.
 func (a *application) selectResolver(m metrics.Metrics) git.ConflictResolver {
 	if a.VaultWrite {
-		yamlResolver := git.NewYAMLMergeResolver(a.Repo, m)
+		yamlResolver := git.NewYAMLMergeResolver(
+			a.Repo,
+			m,
+			git.WithRemoteLockFields(a.LockEnabled),
+		)
 		if a.VaultAPIURL == "" {
 			return yamlResolver
 		}
@@ -299,6 +303,7 @@ func (a *application) selectResolver(m metrics.Metrics) git.ConflictResolver {
 			git.NewHTTPVaultAPIMergeClient(a.VaultAPIURL, a.VaultAPISecret),
 			yamlResolver,
 			m,
+			git.WithRemoteLockFields(a.LockEnabled),
 		)
 	}
 	return git.NewMarkerResolver(a.Repo)

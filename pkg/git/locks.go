@@ -74,6 +74,7 @@ var (
 	ErrLockIDMismatch     = stderrors.New("lock id mismatch")
 	ErrInvalidLockRequest = stderrors.New("invalid lock request")
 	ErrLockUnavailable    = stderrors.New("lock unavailable")
+	ErrLockFieldsReadonly = stderrors.New("lock fields readonly")
 )
 
 // LockHeldError is returned when a live lock blocks a take request. It carries
