@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -259,73 +260,10 @@ var _ = Describe("Lock guard", func() {
 		})
 	})
 
-	Describe("signature encoding", func() {
-		sig := func(content string) string {
-			return git.LockFieldSignatureForTest([]byte(content))
+	Describe("reader-based rule", func() {
+		accepts := func(incoming, before string) bool {
+			return git.LockGuardAcceptsForTest([]byte(incoming), []byte(before))
 		}
-		fm := func(body string) string { return "---\n" + body + "---\n# Task\n" }
-
-		DescribeTable("pairs that must not share a signature",
-			func(a, b string) {
-				Expect(sig(fm(a))).NotTo(Equal(sig(fm(b))))
-			},
-			Entry("embedded newline forging fields vs real fields",
-				"lock_cluster: \"nuke\\nlock_id=s:lock-1\\nlock_job=s:job-1\\nlock_keys=q:[s:task/test]\\nlock_valid_until=s:2099-01-01T00:00:00Z\"\n",
-				guardLockFields),
-			Entry("sequence vs comma-joined scalar",
-				"lock_keys: [\"a\", \"b\"]\n",
-				"lock_keys: \"a,b\"\n"),
-			Entry("different mapping values",
-				"lock_x: {a: 1}\n",
-				"lock_x: {a: 2}\n"),
-			Entry("alias to different value vs literal",
-				"v: &v \"lock-2\"\nlock_id: *v\n",
-				"v: &v \"lock-2\"\nlock_id: \"lock-1\"\n"),
-			Entry("merge key different content",
-				"base: &b\n  lock_id: \"lock-1\"\n<<: *b\n",
-				"base: &b\n  lock_id: \"lock-2\"\n<<: *b\n"),
-			Entry("duplicate keys vs single key",
-				"lock_id: \"a\"\nlock_id: \"b\"\n",
-				"lock_id: \"b\"\n"),
-			Entry("raw unparseable lock line vs parsed lock field",
-				"title: Task One\nlock_id: \"lock-1\"\n: : :\n",
-				"lock_id: \"lock-1\"\n"),
-			Entry("mapping with embedded delimiter in value",
-				"lock_x: {a: \"b,c=d\"}\n",
-				"lock_x: {a: \"b\", c: \"d\"}\n"),
-		)
-
-		It("treats equivalent quoting as equal", func() {
-			Expect(sig(fm("lock_id: \"x\"\n"))).To(Equal(sig(fm("lock_id: x\n"))))
-		})
-
-		DescribeTable("re-quoted scalars stay equal (another YAML writer may quote differently)",
-			func(a, b string) {
-				Expect(sig(fm(a))).To(Equal(sig(fm(b))))
-			},
-			Entry("quoted vs unquoted RFC3339 timestamp",
-				"lock_valid_until: \"2099-01-01T00:00:00Z\"\n",
-				"lock_valid_until: 2099-01-01T00:00:00Z\n"),
-			Entry("quoted vs unquoted number-like id",
-				"lock_id: \"123\"\n",
-				"lock_id: 123\n"),
-			Entry("quoted vs unquoted boolean-like id",
-				"lock_id: \"true\"\n",
-				"lock_id: true\n"),
-			Entry("quoted vs unquoted null-like id",
-				"lock_id: \"null\"\n",
-				"lock_id: null\n"),
-			Entry("empty string quoted vs plain",
-				"lock_job: \"\"\n",
-				"lock_job:\n"),
-			Entry("single vs double quotes",
-				"lock_id: 'lock-1'\n",
-				"lock_id: \"lock-1\"\n"),
-		)
-
-		It("resolves an alias to the same value as the literal", func() {
-			Expect(sig(fm("v: &v \"lock-1\"\nlock_id: *v\n"))).To(Equal(sig(fm("lock_id: \"lock-1\"\n"))))
-		})
 
 		It("refuses a crafted value that would forge another field's encoding", func() {
 			t := GinkgoT()
@@ -336,6 +274,76 @@ var _ = Describe("Lock guard", func() {
 			err := client.WriteFile(ctx, guardTaskPath, []byte(forged))
 			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
 			Expect(string(readGuardTask(t, clone))).To(Equal(guardLockedTask))
+		})
+
+		It("refuses alias-valued lock fields that the reader reads as anchor names", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			aliased := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				"v: &v \"lock-1\"\nu: &u \"2099-01-01T00:00:00Z\"\nk: &k [\"task/test\"]\n" +
+				"lock_cluster: \"nuke\"\nlock_job: \"job-1\"\n" +
+				"lock_id: *v\nlock_valid_until: *u\nlock_keys: *k\n" +
+				"---\n# Task\n\nbody\n"
+			err := client.WriteFile(ctx, guardTaskPath, []byte(aliased))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(guardLockedTask))
+		})
+
+		It("handles a self-referencing anchor quickly and refuses it", func() {
+			incoming := "---\nlock_cluster: \"nuke\"\nlock_x: &a [*a]\n---\nbody\n"
+			start := time.Now()
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
+			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		})
+
+		It("handles an alias bomb quickly and refuses it", func() {
+			bomb := strings.Repeat("a: &a [", 8) + "\"x\"" + strings.Repeat("]", 8) + "\n"
+			incoming := "---\n" + bomb + "lock_id: *a\n---\nbody\n"
+			start := time.Now()
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
+			Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		})
+
+		It("refuses changing block lock_keys on a broken page", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\nlock_keys:\n  - \"task/a\"\n: : :\n---\n# Task\n\nbody\n"
+			changed := "---\ntitle: Task One\nlock_id: \"x\"\nlock_keys:\n  - \"task/b\"\n: : :\n---\n# Task\n\nbody\n"
+			Expect(accepts(changed, broken)).To(BeFalse())
+		})
+
+		It("accepts a broken page rewrite when the raw lock block and reader result are equal", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+			rewritten := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody changed\n"
+			Expect(accepts(rewritten, broken)).To(BeTrue())
+		})
+
+		It("accepts a repair of a broken page when the raw lock block and reader result stay equal", func() {
+			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+			repaired := "---\ntitle: Task One\nlock_id: \"x\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(repaired, broken)).To(BeTrue())
+		})
+
+		It("refuses a duplicate lock key", func() {
+			dup := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+				guardLockFields + "lock_id: \"lock-1\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(dup, guardLockedTask)).To(BeFalse())
+		})
+
+		It("refuses a merge key on a lock field", func() {
+			merged := "---\ntitle: Task One\nbase: &b\n  lock_id: \"lock-1\"\n<<: *b\n---\n# Task\n\nbody\n"
+			Expect(accepts(merged, guardLockedTask)).To(BeFalse())
+		})
+
+		It("accepts an unchanged unknown lock scalar and refuses a changed one", func() {
+			disk := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"x\"\n---\n# Task\n\nbody\n"
+			same := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"x\"\n---\n# Task\n\nbody changed\n"
+			changed := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"y\"\n---\n# Task\n\nbody\n"
+			Expect(accepts(same, disk)).To(BeTrue())
+			Expect(accepts(changed, disk)).To(BeFalse())
+		})
+
+		It("refuses a non-scalar unknown lock field", func() {
+			incoming := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: [a]\n---\n# Task\n\nbody\n"
+			Expect(accepts(incoming, guardLockedTask)).To(BeFalse())
 		})
 	})
 

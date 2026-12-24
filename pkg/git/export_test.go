@@ -233,10 +233,47 @@ func ParsePushBytesSentForTest(line string) (float64, bool) {
 	return parsePushBytesSent(line)
 }
 
-// LockFieldSignatureForTest exposes lockFieldSignature to the external test
-// package. Test builds only.
-func LockFieldSignatureForTest(content []byte) string {
-	return lockFieldSignature(content)
+// LockGuardAcceptsForTest exposes lockGuardAccepts so tests and the fuzzer can
+// exercise the pure guard rule. Test builds only.
+func LockGuardAcceptsForTest(incoming, before []byte) bool {
+	return lockGuardAccepts(incoming, before)
+}
+
+// LockGuardParseFailedForTest reports whether parseLockFields fails on content
+// (the YAML does not parse), so the lenient reader applies. Test builds only.
+func LockGuardParseFailedForTest(content []byte) bool {
+	_, _, err := parseLockFields(content)
+	return err != nil
+}
+
+// LockGuardEffectiveFieldsForTest returns the five lock fields the lock reader
+// (parseLockFields, or parseLockFieldsLenient when the YAML does not parse)
+// reads from content, with sorted keys. Test builds only.
+func LockGuardEffectiveFieldsForTest(content []byte) LockFields {
+	fields, _ := effectiveGuardFields(content)
+	return lockFieldsFromGuardFields(fields)
+}
+
+// LockGuardLenientFieldsForTest returns the five lock fields
+// parseLockFieldsLenient reads from content, with sorted keys. Test builds only.
+func LockGuardLenientFieldsForTest(content []byte) LockFields {
+	fields, hasFM, _ := parseLockFieldsLenient(content)
+	if !hasFM {
+		return LockFields{}
+	}
+	return lockFieldsFromGuardFields(guardFieldsFrom(fields))
+}
+
+// lockFieldsFromGuardFields maps the guard view back to LockFields for
+// assertions.
+func lockFieldsFromGuardFields(f guardFields) LockFields {
+	return LockFields{
+		LockCluster:    f.cluster,
+		LockJob:        f.job,
+		LockID:         f.id,
+		LockValidUntil: f.validUntil,
+		LockKeys:       f.keys,
+	}
 }
 
 // CheckLockFieldsUnchangedForTest exposes the ordinary-write lock-field guard

@@ -216,17 +216,18 @@ func frontmatterLineBounds(lines []string) (int, bool) {
 	return 0, false
 }
 
-// lockFieldKeyOf reports whether line is a top-level lock field key line.
+// lockFieldKeyOf reports whether line is a top-level lock field key line. A
+// quoted key ("lock_id": ...) matches too, so withLockFields/withoutLockFields
+// replace or remove it instead of leaving a duplicate.
 func lockFieldKeyOf(line string) (string, bool) {
 	lineNoCR := strings.TrimSuffix(line, "\r")
 	if len(lineNoCR) == 0 || lineNoCR[0] == ' ' || lineNoCR[0] == '\t' {
 		return "", false
 	}
-	idx := strings.Index(lineNoCR, ":")
-	if idx < 0 {
+	key, ok := rawFrontmatterKey(lineNoCR)
+	if !ok {
 		return "", false
 	}
-	key := strings.TrimSpace(lineNoCR[:idx])
 	for _, candidate := range lockFieldKeys {
 		if key == candidate {
 			return key, true
@@ -405,18 +406,31 @@ func parseLockFieldsLenient(
 }
 
 // frontmatterKeyLine splits a top-level frontmatter key line into key and raw
-// value. Indented lines and lines without a colon are not key lines.
+// value, accepting a quoted key. Indented lines and lines without a colon are
+// not key lines.
 func frontmatterKeyLine(line string) (string, string, bool) {
 	lineNoCR := strings.TrimSuffix(line, "\r")
 	if len(lineNoCR) == 0 || lineNoCR[0] == ' ' || lineNoCR[0] == '\t' {
 		return "", "", false
 	}
-	idx := strings.Index(lineNoCR, ":")
-	if idx < 0 {
+	key, ok := rawFrontmatterKey(lineNoCR)
+	if !ok {
 		return "", "", false
 	}
-	key := strings.TrimSpace(lineNoCR[:idx])
-	value := strings.TrimSpace(lineNoCR[idx+1:])
+	colon := strings.Index(lineNoCR, ":")
+	if lineNoCR[0] == '"' || lineNoCR[0] == '\'' {
+		quote := lineNoCR[0]
+		if end := strings.IndexByte(lineNoCR[1:], quote); end >= 0 {
+			rest := lineNoCR[2+end:]
+			if c := strings.IndexByte(rest, ':'); c >= 0 {
+				colon = 2 + end + c
+			}
+		}
+	}
+	if colon < 0 {
+		return "", "", false
+	}
+	value := strings.TrimSpace(lineNoCR[colon+1:])
 	return key, value, true
 }
 
@@ -879,12 +893,7 @@ func (g *git) takeLockAttempts(
 		if err := ctx.Err(); err != nil {
 			return LockResult{}, errors.Wrap(ctx, err, "take lock cancelled")
 		}
-		now := g.now()
-		validUntil, parseErr := time.Parse(time.RFC3339, request.LockValidUntil)
-		if parseErr != nil || !validUntil.After(now) {
-			return LockResult{}, errors.Wrap(ctx, ErrLockConflict, "lock_valid_until has passed")
-		}
-		result, retry, err := g.takeLockAttemptLocked(ctx, branch, path, request, attempt, now)
+		result, retry, err := g.takeLockAttemptLocked(ctx, branch, path, request, attempt)
 		if err != nil {
 			return LockResult{}, err
 		}
@@ -908,7 +917,6 @@ func (g *git) takeLockAttemptLocked(
 	branch, path string,
 	request LockRequest,
 	attempt int,
-	now time.Time,
 ) (LockResult, bool, error) {
 	contended, err := g.lockPriorityWithContextContended(ctx)
 	if err != nil {
@@ -917,6 +925,14 @@ func (g *git) takeLockAttemptLocked(
 	defer g.mu.Unlock()
 	if contended {
 		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
+	}
+	// Re-read the clock after the mutex is held: the wait for an ordinary push
+	// can outlast lock_valid_until, and an already-expired lock must not be
+	// committed.
+	now := g.now()
+	validUntil, parseErr := time.Parse(time.RFC3339, request.LockValidUntil)
+	if parseErr != nil || !validUntil.After(now) {
+		return LockResult{}, false, errors.Wrap(ctx, ErrLockConflict, "lock_valid_until has passed")
 	}
 	return g.takeLockAttempt(ctx, branch, path, request, attempt, now)
 }
@@ -947,6 +963,14 @@ func (g *git) takeLockAttempt(
 			ctx,
 			ErrMissingFrontmatter,
 			"task file has no frontmatter",
+		)
+	}
+	if simple, _ := lockGuardSimpleForm(content); !simple {
+		return LockResult{}, false, errors.Wrapf(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock fields on %s are not in simple form",
+			path,
 		)
 	}
 	result, proceed, err := g.checkTakeBlockers(ctx, head, path, fields, request, now)
@@ -1249,6 +1273,14 @@ func (g *git) releaseLockAttempt(
 			ctx,
 			ErrLockIDMismatch,
 			"lock id mismatch",
+		)
+	}
+	if simple, _ := lockGuardSimpleForm(content); !simple {
+		return LockReleaseResult{}, false, errors.Wrapf(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock fields on %s are not in simple form",
+			path,
 		)
 	}
 	newContent, err := withoutLockFields(content)

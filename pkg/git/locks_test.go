@@ -705,6 +705,135 @@ func TestLockTakeStopsWhenValidityExpiresDuringRetries(t *testing.T) {
 	}
 }
 
+func TestLockTakeStopsWhenValidityExpiresWhileWaitingForMutex(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	expired := filepath.Join(root, "expired.marker")
+	clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+		if _, err := os.Stat(expired); err == nil {
+			return libtime.DateTime(t0.Add(2 * time.Minute))
+		}
+		return libtime.DateTime(t0)
+	})
+	bare, _, client := newLockFixtureCore(
+		t,
+		nil,
+		clock,
+		git.WithLockBackoffForTest(func(int) time.Duration { return time.Millisecond }),
+	)
+	release := git.HoldRepoLockForTest(client)
+
+	request := lockTestRequest("lock-1")
+	request.LockValidUntil = t0.Add(time.Minute).Format(time.RFC3339)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.TakeLock(context.Background(), "25 Tasks/task.md", request)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, priority := git.RepoMutexWaitersForTest(client); priority > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("TakeLock never queued on the repository mutex")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := os.WriteFile(expired, []byte("expired\n"), 0600); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	release()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("timed out waiting for TakeLock")
+	}
+	if !errors.Is(err, git.ErrLockConflict) {
+		t.Fatalf("expected ErrLockConflict after validity expired during the wait, got %v", err)
+	}
+	subjects := mustGit(t, bare, "log", "--format=%s", "main")
+	if strings.TrimSpace(subjects) != "init" {
+		t.Fatalf("expected only the init commit on the remote, got:\n%s", subjects)
+	}
+}
+
+func TestLockReleaseRemovesQuotedLockFields(t *testing.T) {
+	quoted := "---\ntitle: Task One\n" +
+		"\"lock_cluster\": \"nuke\"\n" +
+		"\"lock_job\": \"job-1\"\n" +
+		"\"lock_id\": \"lock-1\"\n" +
+		"\"lock_valid_until\": \"2099-01-01T00:00:00Z\"\n" +
+		"\"lock_keys\": [\"task/test\"]\n" +
+		"---\nbody\n"
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": quoted},
+	)
+	if _, err := client.ReleaseLock(context.Background(), "25 Tasks/task.md", "lock-1"); err != nil {
+		t.Fatalf("ReleaseLock: %v", err)
+	}
+	content := mustGit(t, bare, "show", "main:25 Tasks/task.md")
+	if strings.Contains(content, "lock_") {
+		t.Fatalf("quoted lock fields survived release:\n%s", content)
+	}
+	if !strings.Contains(content, "title: Task One") {
+		t.Fatalf("release dropped ordinary frontmatter:\n%s", content)
+	}
+}
+
+func TestLockTakeReplacesQuotedExpiredLockFields(t *testing.T) {
+	quoted := "---\ntitle: Task One\n" +
+		"\"lock_cluster\": \"nuke\"\n" +
+		"\"lock_job\": \"old-job\"\n" +
+		"\"lock_id\": \"old-lock\"\n" +
+		"\"lock_valid_until\": \"2020-01-01T00:00:00Z\"\n" +
+		"\"lock_keys\": [\"task/old\"]\n" +
+		"---\nbody\n"
+	bare, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": quoted},
+	)
+	result, err := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-1"))
+	if err != nil {
+		t.Fatalf("TakeLock: %v", err)
+	}
+	if result.LockID != "lock-1" {
+		t.Fatalf("expected lock-1, got %q", result.LockID)
+	}
+	content := mustGit(t, bare, "show", "main:25 Tasks/task.md")
+	if strings.Contains(content, "\"lock_") {
+		t.Fatalf("quoted lock key survived take:\n%s", content)
+	}
+	if got := strings.Count(content, "lock_id:"); got != 1 {
+		t.Fatalf("expected exactly one lock_id line, got %d:\n%s", got, content)
+	}
+	if strings.Contains(content, "old-lock") || strings.Contains(content, "task/old") {
+		t.Fatalf("stale lock values survived take:\n%s", content)
+	}
+}
+
+func TestLockRefusesNonSimpleLockFields(t *testing.T) {
+	nested := "---\ntitle: Task One\n" +
+		"lock_id: \"lock-1\"\n" +
+		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+		"lock_keys:\n  - [\"task/test\"]\n" +
+		"---\nbody\n"
+	_, _, client := newLockFixtureWithFiles(
+		t,
+		map[string]string{"25 Tasks/task.md": nested},
+	)
+	_, takeErr := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-2"))
+	if !errors.Is(takeErr, git.ErrLockFieldsReadonly) {
+		t.Fatalf("expected ErrLockFieldsReadonly from take, got %v", takeErr)
+	}
+	_, releaseErr := client.ReleaseLock(context.Background(), "25 Tasks/task.md", "lock-1")
+	if !errors.Is(releaseErr, git.ErrLockFieldsReadonly) {
+		t.Fatalf("expected ErrLockFieldsReadonly from release, got %v", releaseErr)
+	}
+}
+
 func TestLockReadAnswersWhileRepositoryMutexHeld(t *testing.T) {
 	bare, clone, client := newLockFixture(t)
 	marker := installClaimPreReceiveHook(t, bare, 30)

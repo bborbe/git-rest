@@ -6,16 +6,67 @@ package git
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/bborbe/errors"
 	"gopkg.in/yaml.v3"
 )
+
+// guardFields is the reader's view of a page's lock fields: exactly what
+// parseLockFields (or parseLockFieldsLenient when the YAML does not parse)
+// reads for the five lock fields. The guard compares this view, never its own
+// reading of the YAML, so the guard and the lock reader cannot disagree.
+type guardFields struct {
+	cluster    string
+	job        string
+	id         string
+	validUntil string
+	keys       []string
+}
+
+func guardFieldsFrom(fields LockFields) guardFields {
+	keys := append([]string(nil), fields.LockKeys...)
+	sort.Strings(keys)
+	return guardFields{
+		cluster:    fields.LockCluster,
+		job:        fields.LockJob,
+		id:         fields.LockID,
+		validUntil: fields.LockValidUntil,
+		keys:       keys,
+	}
+}
+
+func (f guardFields) equal(other guardFields) bool {
+	return f.cluster == other.cluster &&
+		f.job == other.job &&
+		f.id == other.id &&
+		f.validUntil == other.validUntil &&
+		slices.Equal(f.keys, other.keys)
+}
+
+// effectiveGuardFields returns the lock fields the lock reader sees in content:
+// parseLockFields when the YAML parses, parseLockFieldsLenient when it does
+// not. ok is false when the content has no frontmatter block.
+func effectiveGuardFields(content []byte) (guardFields, bool) {
+	fields, hasFM, err := parseLockFields(content)
+	if err == nil {
+		if !hasFM {
+			return guardFields{}, false
+		}
+		return guardFieldsFrom(fields), true
+	}
+	lenient, hasFM, _ := parseLockFieldsLenient(content)
+	if !hasFM {
+		return guardFields{}, false
+	}
+	return guardFieldsFrom(lenient), true
+}
 
 // guardLockFields runs the ordinary-write lock-field guard when the lock path
 // is enabled. It returns a wrapped ErrLockFieldsReadonly when the write would
@@ -36,43 +87,41 @@ func (g *git) guardLockFields(
 }
 
 // checkLockFieldsUnchanged refuses an ordinary write that would set, change or
-// remove a lock_* frontmatter field relative to both the file on disk and the
-// last fetched remote head's copy. A write whose lock_* fields equal either is
-// accepted, which covers the two lag windows after a take and after a release.
+// remove a lock_* field relative to both the file on disk and the last fetched
+// remote head's copy. A write is accepted when it is equivalent to a known copy
+// under lockGuardAccepts; a copy whose state cannot be read never matches.
 func (g *git) checkLockFieldsUnchanged(
 	ctx context.Context,
 	path string,
 	incoming []byte,
 	fileExists bool,
 ) error {
-	incomingSig := lockFieldSignature(incoming)
-	if diskSig, ok := g.diskTaskFileLockSignature(ctx, path, fileExists); ok &&
-		incomingSig == diskSig {
+	if diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists); ok &&
+		lockGuardAccepts(incoming, diskContent) {
 		return nil
 	}
-	if remoteSig, ok := g.remoteTaskFileLockSignature(ctx, path); ok &&
-		incomingSig == remoteSig {
+	if remoteContent, ok := g.remoteTaskFileContent(ctx, path); ok &&
+		lockGuardAccepts(incoming, remoteContent) {
 		return nil
 	}
 	return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
 }
 
-// diskTaskFileLockSignature returns the canonical lock-field signature of the
-// working-tree copy of path and whether that signature is known. A missing
-// file is a known empty signature (ok true); an unreadable file is unknown
-// (ok false, logged WARN), so a caller cannot mistake it for "no lock fields".
-func (g *git) diskTaskFileLockSignature(
+// diskTaskFileContent returns the working-tree copy of path and whether it is
+// known. A missing file is a known empty copy (nil); an unreadable file is
+// unknown (logged WARN).
+func (g *git) diskTaskFileContent(
 	ctx context.Context,
 	path string,
 	fileExists bool,
-) (string, bool) {
+) ([]byte, bool) {
 	if !fileExists {
-		return "", true
+		return nil, true
 	}
 	data, err := os.ReadFile(filepath.Join(g.repoPath, path))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", true
+			return nil, true
 		}
 		slog.WarnContext(
 			ctx,
@@ -82,29 +131,24 @@ func (g *git) diskTaskFileLockSignature(
 			"error",
 			err.Error(),
 		)
-		return "", false
+		return nil, false
 	}
-	return lockFieldSignature(data), true
+	return data, true
 }
 
-// remoteTaskFileLockSignature returns the canonical lock-field signature of
-// the task file at the last known remote head and whether that signature is
-// known. A file absent at that head is unknown (ok false): the known head may
-// be stale — older than the page's creation — so "absent at the head" must not
-// be read as "no lock fields" while the disk copy carries some. An unknown
-// remote head or a read failure is unknown too (ok false, logged WARN).
-func (g *git) remoteTaskFileLockSignature(
-	ctx context.Context,
-	path string,
-) (string, bool) {
+// remoteTaskFileContent returns the task file's content at the last known
+// remote head and whether it is known. A file absent at that head is unknown:
+// the known head may predate the page. An unknown head or a read failure is
+// unknown too (logged WARN for a non-ErrNotFound error).
+func (g *git) remoteTaskFileContent(ctx context.Context, path string) ([]byte, bool) {
 	head, err := g.lastKnownRemoteHead(ctx)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	content, err := g.showFileAt(ctx, head, path)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return "", false
+			return nil, false
 		}
 		slog.WarnContext(
 			ctx,
@@ -116,80 +160,173 @@ func (g *git) remoteTaskFileLockSignature(
 			"error",
 			err.Error(),
 		)
-		return "", false
+		return nil, false
 	}
-	return lockFieldSignature(content), true
+	return content, true
 }
 
-// lockFieldSignature returns a canonical JSON encoding of every top-level
-// frontmatter entry whose key starts with "lock_" (including unknown lock_*
-// keys) plus the YAML merge key "<<", which can introduce lock fields. Every
-// key and value is JSON-quoted, so no value can forge the encoding of other
-// fields; duplicate keys, merge keys and alias nodes are all encoded, and
-// entries are sorted by their canonical encoding. A document with no
-// frontmatter or with no such entry has an empty signature.
-//
-// When the frontmatter YAML does not parse, the raw frontmatter lines whose
-// key starts with lock_ are encoded under a distinct "raw" form: none → empty
-// (a broken page without lock fields stays writable); some → a signature that
-// can never equal a parsed one, so raw lock fields can neither be planted,
-// changed nor removed by an ordinary write.
-func lockFieldSignature(content []byte) string {
+// lockGuardAccepts reports whether incoming is an acceptable ordinary write
+// against the known copy before:
+//   - Fast path: neither page has a lock_* key or a "<<" merge key → accept.
+//   - Both pages parse as YAML and incoming is in simple form (unique top-level
+//     lock_* keys, scalar values, flat scalar lock_keys, no anchors, aliases or
+//     merge keys on lock fields): accept when the lock reader sees the same
+//     fields and the unknown lock_* scalar values are unchanged.
+//   - Otherwise (a broken page, or a repair of one): accept only when the raw
+//     lock block is byte-for-byte identical and the reader sees the same fields.
+func lockGuardAccepts(incoming, before []byte) bool {
+	if !hasLockOrMergeKey(incoming) && !hasLockOrMergeKey(before) {
+		return true
+	}
+	inFields, inHasFM := effectiveGuardFields(incoming)
+	beforeFields, beforeHasFM := effectiveGuardFields(before)
+	if inHasFM != beforeHasFM || !inFields.equal(beforeFields) {
+		return false
+	}
+	inSimple, inUnknown := lockGuardSimpleForm(incoming)
+	beforeSimple, beforeUnknown := lockGuardSimpleForm(before)
+	if inSimple && beforeSimple {
+		return maps.Equal(inUnknown, beforeUnknown)
+	}
+	return rawLockBlock(incoming) == rawLockBlock(before)
+}
+
+// hasLockOrMergeKey reports whether the page carries any lock_* key or a "<<"
+// merge key, by raw line scan (quoted and indented keys included) and, when
+// the YAML parses, by top-level mapping key.
+func hasLockOrMergeKey(content []byte) bool {
 	frontmatter, _, ok := splitFrontmatter(string(content))
 	if !ok {
-		return ""
+		return false
+	}
+	for _, line := range strings.Split(frontmatter, "\n") {
+		key, ok := rawFrontmatterKey(line)
+		if ok && (strings.HasPrefix(key, "lock_") || key == "<<") {
+			return true
+		}
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
-		lines := rawLockFieldLines(frontmatter)
-		if len(lines) == 0 {
-			return ""
+		return false
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return false
+	}
+	mapping := doc.Content[0]
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key := mapping.Content[i].Value
+		if strings.HasPrefix(key, "lock_") || key == "<<" {
+			return true
 		}
-		return marshalSignature(map[string]any{"raw": lines})
+	}
+	return false
+}
+
+// lockGuardSimpleForm reports whether content's frontmatter is in simple form
+// and returns the unknown lock_* scalar values. Simple form: YAML parses; no
+// "<<" merge key; every lock_* key is a unique scalar key; its value is a
+// scalar, or for lock_keys a flat sequence of scalars; no anchor or alias on
+// any lock_* key or value.
+func lockGuardSimpleForm(content []byte) (bool, map[string]string) {
+	frontmatter, _, ok := splitFrontmatter(string(content))
+	if !ok {
+		return false, nil
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
+		return false, nil
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
-		return ""
+		return true, map[string]string{}
 	}
 	mapping := doc.Content[0]
 	if mapping.Kind != yaml.MappingNode {
-		return ""
+		return false, nil
 	}
-	entries := make([][]any, 0)
+	seen := map[string]bool{}
+	unknown := map[string]string{}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		key := mapping.Content[i].Value
-		if !strings.HasPrefix(key, "lock_") && key != "<<" {
+		keyNode := mapping.Content[i]
+		valueNode := mapping.Content[i+1]
+		key := keyNode.Value
+		if key == "<<" {
+			return false, nil
+		}
+		if !strings.HasPrefix(key, "lock_") {
 			continue
 		}
-		entries = append(entries, []any{key, yamlNodeSignature(mapping.Content[i+1])})
+		if keyNode.Kind != yaml.ScalarNode || keyNode.Anchor != "" {
+			return false, nil
+		}
+		if seen[key] {
+			return false, nil
+		}
+		seen[key] = true
+		if valueNode.Kind == yaml.AliasNode || valueNode.Anchor != "" {
+			return false, nil
+		}
+		if key == "lock_keys" {
+			if valueNode.Kind != yaml.SequenceNode {
+				return false, nil
+			}
+			for _, item := range valueNode.Content {
+				if item.Kind != yaml.ScalarNode || item.Anchor != "" {
+					return false, nil
+				}
+			}
+			continue
+		}
+		if valueNode.Kind != yaml.ScalarNode {
+			return false, nil
+		}
+		if !isKnownLockFieldKey(key) {
+			unknown[key] = valueNode.Value
+		}
 	}
-	if len(entries) == 0 {
-		return ""
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return marshalSignature(entries[i]) < marshalSignature(entries[j])
-	})
-	return marshalSignature(map[string]any{"fields": entries})
+	return true, unknown
 }
 
-// rawLockFieldLines returns the raw frontmatter lines whose key (quoted or
-// unquoted, indented or not) starts with lock_. Used only when the YAML does
-// not parse.
-func rawLockFieldLines(frontmatter string) []string {
-	lines := make([]string, 0)
-	for _, line := range strings.Split(frontmatter, "\n") {
-		key, ok := rawFrontmatterKey(line)
-		if !ok || !strings.HasPrefix(key, "lock_") {
+// isKnownLockFieldKey reports whether key is one of the five lock fields the
+// reader understands.
+func isKnownLockFieldKey(key string) bool {
+	for _, candidate := range lockFieldKeys {
+		if key == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// rawLockBlock returns the frontmatter lines of every lock_* (or "<<") key
+// line plus its continuation lines, joined with "\n". Used to compare broken
+// pages byte for byte.
+func rawLockBlock(content []byte) string {
+	lines := strings.Split(string(content), "\n")
+	closing, ok := frontmatterLineBounds(lines)
+	if !ok {
+		return ""
+	}
+	block := make([]string, 0)
+	for i := 1; i < closing; i++ {
+		key, ok := rawFrontmatterKey(lines[i])
+		if !ok || (!strings.HasPrefix(key, "lock_") && key != "<<") {
 			continue
 		}
-		lines = append(lines, strings.TrimRight(line, "\r"))
+		block = append(block, lines[i])
+		i++
+		for i < closing && isLockFieldContinuation(strings.TrimSuffix(lines[i], "\r")) {
+			block = append(block, lines[i])
+			i++
+		}
+		i--
 	}
-	return lines
+	return strings.Join(block, "\n")
 }
 
 // rawFrontmatterKey extracts a line's key before the colon, accepting an
 // indented or quoted key.
 func rawFrontmatterKey(line string) (string, bool) {
-	s := strings.TrimLeft(line, " \t")
+	s := strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
 	if s == "" || strings.HasPrefix(s, "#") {
 		return "", false
 	}
@@ -210,55 +347,4 @@ func rawFrontmatterKey(line string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(s[:idx]), true
-}
-
-// yamlNodeSignature renders one YAML value node as a JSON-encodable structure:
-// scalars carry their tag and value, sequences keep their order, mappings keep
-// their sorted key/value pairs (duplicates preserved), and alias nodes are
-// resolved through their target.
-func yamlNodeSignature(node *yaml.Node) any {
-	switch node.Kind {
-	case yaml.AliasNode:
-		if node.Alias != nil {
-			return yamlNodeSignature(node.Alias)
-		}
-		return []any{"a", nil}
-	case yaml.ScalarNode:
-		// Compare scalars by value only, never by resolved tag: the tag depends
-		// on quoting (a quoted timestamp is !!str, an unquoted one is
-		// !!timestamp), and another frontmatter writer re-quoting the same value
-		// must not change the signature. The JSON encoding keeps the value
-		// unambiguous, so a changed value still differs.
-		return []any{"s", node.Value}
-	case yaml.SequenceNode:
-		items := make([]any, 0, len(node.Content))
-		for _, item := range node.Content {
-			items = append(items, yamlNodeSignature(item))
-		}
-		return []any{"q", items}
-	case yaml.MappingNode:
-		pairs := make([][]any, 0, len(node.Content)/2)
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			pairs = append(
-				pairs,
-				[]any{node.Content[i].Value, yamlNodeSignature(node.Content[i+1])},
-			)
-		}
-		sort.Slice(pairs, func(i, j int) bool {
-			return marshalSignature(pairs[i]) < marshalSignature(pairs[j])
-		})
-		return []any{"m", pairs}
-	default:
-		return []any{"k", int(node.Kind), node.Value}
-	}
-}
-
-// marshalSignature JSON-encodes a signature structure. The structure contains
-// only strings, ints, slices and maps, so marshalling cannot fail.
-func marshalSignature(v any) string {
-	out, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(out)
 }
