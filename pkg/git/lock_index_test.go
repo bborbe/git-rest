@@ -320,9 +320,9 @@ func assertFolderEntryUnchanged(
 var _ = Describe("LockIndex", func() {
 	Context("first check full read and incremental read of only changed files", func() {
 		It("reads every file once then only the changed files", func() {
-			start := time.Now()
 			logs := captureSlog(GinkgoT())
 			repoPath, baseHead, folder := newLargeLiveFolderFixture(GinkgoT())
+			start := time.Now()
 			reads := 0
 			handle := git.NewLockIndexTestHandle(repoPath, &reads)
 			ctx := context.Background()

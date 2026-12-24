@@ -233,6 +233,12 @@ func ParsePushBytesSentForTest(line string) (float64, bool) {
 	return parsePushBytesSent(line)
 }
 
+// LockFieldSignatureForTest exposes lockFieldSignature to the external test
+// package. Test builds only.
+func LockFieldSignatureForTest(content []byte) string {
+	return lockFieldSignature(content)
+}
+
 // CheckLockFieldsUnchangedForTest exposes the ordinary-write lock-field guard
 // for direct tests of states where a full write cannot run (e.g. a disk copy
 // that cannot be read). Test builds only.

@@ -143,7 +143,7 @@ func installRejectLockPushHook(t *testing.T, bare, logPath string) {
 	hook := "#!/bin/sh\n" +
 		"reject=0\n" +
 		"while read old new ref; do\n" +
-		"  msg=$(git cat-file -p \"$new\" 2>/dev/null | tail -n +6 | head -n 1)\n" +
+		"  msg=$(git log -1 --format=%s \"$new\" 2>/dev/null)\n" +
 		"  case \"$msg\" in\n" +
 		"    'git-rest: lock '*|'git-rest: release '*) echo \"$new\" >> " +
 		shellQuote(logPath) + "; reject=1;;\n" +
@@ -438,7 +438,7 @@ func installRejectFirstLockPushHook(t *testing.T, bare, marker, logPath string) 
 	hook := "#!/bin/sh\n" +
 		"reject=0\n" +
 		"while read old new ref; do\n" +
-		"  msg=$(git cat-file -p \"$new\" 2>/dev/null | tail -n +6 | head -n 1)\n" +
+		"  msg=$(git log -1 --format=%s \"$new\" 2>/dev/null)\n" +
 		"  echo \"$msg\" >> " + shellQuote(logPath) + "\n" +
 		"  case \"$msg\" in\n" +
 		"    'git-rest: lock '*|'git-rest: release '*)\n" +

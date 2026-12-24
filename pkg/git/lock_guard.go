@@ -6,11 +6,11 @@ package git
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/bborbe/errors"
@@ -121,11 +121,19 @@ func (g *git) remoteTaskFileLockSignature(
 	return lockFieldSignature(content), true
 }
 
-// lockFieldSignature returns a canonical representation of every top-level
-// frontmatter key whose name starts with "lock_", including unknown lock_*
-// keys. Keys are sorted; scalar values compare as strings and sequence values
-// compare in order. A document with no frontmatter or unparseable YAML has an
-// empty signature.
+// lockFieldSignature returns a canonical JSON encoding of every top-level
+// frontmatter entry whose key starts with "lock_" (including unknown lock_*
+// keys) plus the YAML merge key "<<", which can introduce lock fields. Every
+// key and value is JSON-quoted, so no value can forge the encoding of other
+// fields; duplicate keys, merge keys and alias nodes are all encoded, and
+// entries are sorted by their canonical encoding. A document with no
+// frontmatter or with no such entry has an empty signature.
+//
+// When the frontmatter YAML does not parse, the raw frontmatter lines whose
+// key starts with lock_ are encoded under a distinct "raw" form: none → empty
+// (a broken page without lock fields stays writable); some → a signature that
+// can never equal a parsed one, so raw lock fields can neither be planted,
+// changed nor removed by an ordinary write.
 func lockFieldSignature(content []byte) string {
 	frontmatter, _, ok := splitFrontmatter(string(content))
 	if !ok {
@@ -133,8 +141,11 @@ func lockFieldSignature(content []byte) string {
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
-		slog.Warn("git-rest: lock field signature parse failed", "error", err.Error())
-		return ""
+		lines := rawLockFieldLines(frontmatter)
+		if len(lines) == 0 {
+			return ""
+		}
+		return marshalSignature(map[string]any{"raw": lines})
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return ""
@@ -143,41 +154,106 @@ func lockFieldSignature(content []byte) string {
 	if mapping.Kind != yaml.MappingNode {
 		return ""
 	}
-	entries := make([]string, 0)
+	entries := make([][]any, 0)
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		key := mapping.Content[i].Value
-		if !strings.HasPrefix(key, "lock_") {
+		if !strings.HasPrefix(key, "lock_") && key != "<<" {
 			continue
 		}
-		entries = append(entries, key+"="+yamlNodeSignature(mapping.Content[i+1]))
+		entries = append(entries, []any{key, yamlNodeSignature(mapping.Content[i+1])})
 	}
-	sort.Strings(entries)
-	return strings.Join(entries, "\n")
+	if len(entries) == 0 {
+		return ""
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return marshalSignature(entries[i]) < marshalSignature(entries[j])
+	})
+	return marshalSignature(map[string]any{"fields": entries})
 }
 
-// yamlNodeSignature renders one YAML value node canonically: scalars by their
-// string value, sequences in order, and any other node by kind.
-func yamlNodeSignature(node *yaml.Node) string {
-	switch node.Kind {
-	case yaml.ScalarNode:
-		return "s:" + node.Value
-	case yaml.SequenceNode:
-		parts := make([]string, 0, len(node.Content))
-		for _, item := range node.Content {
-			parts = append(parts, yamlNodeSignature(item))
+// rawLockFieldLines returns the raw frontmatter lines whose key (quoted or
+// unquoted, indented or not) starts with lock_. Used only when the YAML does
+// not parse.
+func rawLockFieldLines(frontmatter string) []string {
+	lines := make([]string, 0)
+	for _, line := range strings.Split(frontmatter, "\n") {
+		key, ok := rawFrontmatterKey(line)
+		if !ok || !strings.HasPrefix(key, "lock_") {
+			continue
 		}
-		return "q:[" + strings.Join(parts, ",") + "]"
+		lines = append(lines, strings.TrimRight(line, "\r"))
+	}
+	return lines
+}
+
+// rawFrontmatterKey extracts a line's key before the colon, accepting an
+// indented or quoted key.
+func rawFrontmatterKey(line string) (string, bool) {
+	s := strings.TrimLeft(line, " \t")
+	if s == "" || strings.HasPrefix(s, "#") {
+		return "", false
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		quote := s[0]
+		end := strings.IndexByte(s[1:], quote)
+		if end < 0 {
+			return "", false
+		}
+		rest := strings.TrimLeft(s[2+end:], " \t")
+		if !strings.HasPrefix(rest, ":") {
+			return "", false
+		}
+		return s[1 : 1+end], true
+	}
+	idx := strings.IndexByte(s, ':')
+	if idx <= 0 {
+		return "", false
+	}
+	return strings.TrimSpace(s[:idx]), true
+}
+
+// yamlNodeSignature renders one YAML value node as a JSON-encodable structure:
+// scalars carry their tag and value, sequences keep their order, mappings keep
+// their sorted key/value pairs (duplicates preserved), and alias nodes are
+// resolved through their target.
+func yamlNodeSignature(node *yaml.Node) any {
+	switch node.Kind {
+	case yaml.AliasNode:
+		if node.Alias != nil {
+			return yamlNodeSignature(node.Alias)
+		}
+		return []any{"a", nil}
+	case yaml.ScalarNode:
+		return []any{"s", node.Tag, node.Value}
+	case yaml.SequenceNode:
+		items := make([]any, 0, len(node.Content))
+		for _, item := range node.Content {
+			items = append(items, yamlNodeSignature(item))
+		}
+		return []any{"q", items}
 	case yaml.MappingNode:
-		parts := make([]string, 0, len(node.Content)/2)
+		pairs := make([][]any, 0, len(node.Content)/2)
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			parts = append(
-				parts,
-				node.Content[i].Value+"="+yamlNodeSignature(node.Content[i+1]),
+			pairs = append(
+				pairs,
+				[]any{node.Content[i].Value, yamlNodeSignature(node.Content[i+1])},
 			)
 		}
-		sort.Strings(parts)
-		return "m:{" + strings.Join(parts, ",") + "}"
+		sort.Slice(pairs, func(i, j int) bool {
+			return marshalSignature(pairs[i]) < marshalSignature(pairs[j])
+		})
+		return []any{"m", pairs}
 	default:
-		return "k:" + strconv.Itoa(int(node.Kind)) + ":" + node.Value
+		return []any{"k", int(node.Kind), node.Value}
 	}
+}
+
+// marshalSignature JSON-encodes a signature structure. The structure contains
+// only strings, ints, slices and maps, so marshalling cannot fail.
+func marshalSignature(v any) string {
+	out, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
