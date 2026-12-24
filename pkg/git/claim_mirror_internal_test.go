@@ -61,13 +61,20 @@ func captureClaimMirrorSlogLogs() (*bytes.Buffer, func()) {
 	return buf, func() { slog.SetDefault(prev) }
 }
 
+func mustLockRepoForTest(t *testing.T, g *git) {
+	t.Helper()
+	if err := g.mu.Lock(context.Background()); err != nil {
+		t.Fatalf("lock repo: %v", err)
+	}
+}
+
 func TestClaimMirrorUpdateWaitsForRepoLock(t *testing.T) {
 	repo, sha := newClaimMirrorTestRepo(t)
 	g := &git{repoPath: repo}
 	ctx := context.Background()
 	ref := "refs/claim-mirror/task/lock-update"
 
-	g.mu.Lock()
+	mustLockRepoForTest(t, g)
 	started := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -105,7 +112,7 @@ func TestClaimMirrorRemoveWaitsForRepoLock(t *testing.T) {
 	ref := "refs/claim-mirror/task/lock-remove"
 	claimMirrorGit(t, repo, "update-ref", ref, sha)
 
-	g.mu.Lock()
+	mustLockRepoForTest(t, g)
 	started := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -173,7 +180,7 @@ func TestClaimMirrorLockFailureLeavesRefUntouched(t *testing.T) {
 			buf, restore := captureClaimMirrorSlogLogs()
 			defer restore()
 			g := &git{repoPath: repo}
-			g.mu.Lock()
+			mustLockRepoForTest(t, g)
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
 			done := make(chan struct{})

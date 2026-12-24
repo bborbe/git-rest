@@ -87,6 +87,29 @@ func WithLockBackoffForTest(fn func(attempt int) time.Duration) GitOption {
 	}
 }
 
+// HoldRepoLockForTest acquires the repository mutex as an ordinary waiter and
+// returns a function that releases it. Test builds only.
+func HoldRepoLockForTest(g Git) func() {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("HoldRepoLockForTest: Git is not a *git")
+	}
+	if err := impl.mu.Lock(context.Background()); err != nil {
+		panic("HoldRepoLockForTest: " + err.Error())
+	}
+	return impl.mu.Unlock
+}
+
+// RepoMutexWaitersForTest returns the current ordinary and priority waiter
+// counts of the repository mutex. Test builds only.
+func RepoMutexWaitersForTest(g Git) (ordinary, priority int) {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("RepoMutexWaitersForTest: Git is not a *git")
+	}
+	return impl.mu.waiterCounts()
+}
+
 // NewGitWithClaimOrigin returns a Git whose claim-ref listing talks to origin
 // instead of the git binary. Test builds only.
 func NewGitWithClaimOrigin(origin ClaimOrigin) Git {

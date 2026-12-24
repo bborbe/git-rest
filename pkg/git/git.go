@@ -348,8 +348,11 @@ type pendingWrite struct {
 }
 
 type git struct {
-	repoPath              string
-	mu                    sync.Mutex
+	repoPath string
+	// mu is the repository mutex. Ordinary operations use the ordinary lane;
+	// the lock path's commit/push uses the priority lane so it is served ahead
+	// of a queued ordinary-write flush and does not wait behind it.
+	mu                    repoMutex
 	metrics               metrics.Metrics
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sshKeyPath            SSHKeyPath
@@ -1207,16 +1210,15 @@ func (g *git) enqueuePendingLocked(path string, created bool) {
 // shutdown flush — waits only until its context ends instead of blocking behind
 // the flush for minutes.
 func (g *git) lockWithContext(ctx context.Context) error {
-	for {
-		if g.mu.TryLock() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
+	return g.mu.Lock(ctx)
+}
+
+// lockPriorityWithContextContended acquires the repository mutex on the
+// priority lane and reports whether it had to wait. The lock path's
+// commit/push uses it so a lock request is served ahead of an ordinary-write
+// flush waiting for the same mutex.
+func (g *git) lockPriorityWithContextContended(ctx context.Context) (bool, error) {
+	return g.mu.LockPriorityWithContended(ctx)
 }
 
 // FlushPending commits and pushes the pending write set.
