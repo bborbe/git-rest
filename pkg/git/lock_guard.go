@@ -46,78 +46,79 @@ func (g *git) checkLockFieldsUnchanged(
 	fileExists bool,
 ) error {
 	incomingSig := lockFieldSignature(incoming)
-	if incomingSig == g.diskTaskFileLockSignature(ctx, path, fileExists) {
+	if diskSig, ok := g.diskTaskFileLockSignature(ctx, path, fileExists); ok &&
+		incomingSig == diskSig {
 		return nil
 	}
-	if incomingSig == g.remoteTaskFileLockSignature(ctx, path) {
+	if remoteSig, ok := g.remoteTaskFileLockSignature(ctx, path); ok &&
+		incomingSig == remoteSig {
 		return nil
 	}
 	return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
 }
 
 // diskTaskFileLockSignature returns the canonical lock-field signature of the
-// working-tree copy of path. An absent or unreadable file has an empty
-// signature; a read failure other than not-exist is logged WARN.
+// working-tree copy of path and whether that signature is known. A missing
+// file is a known empty signature (ok true); an unreadable file is unknown
+// (ok false, logged WARN), so a caller cannot mistake it for "no lock fields".
 func (g *git) diskTaskFileLockSignature(
 	ctx context.Context,
 	path string,
 	fileExists bool,
-) string {
+) (string, bool) {
 	if !fileExists {
-		return ""
+		return "", true
 	}
 	data, err := os.ReadFile(filepath.Join(g.repoPath, path))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			slog.WarnContext(
-				ctx,
-				"git-rest: read disk task file for lock guard failed",
-				"path",
-				path,
-				"error",
-				err.Error(),
-			)
+		if os.IsNotExist(err) {
+			return "", true
 		}
-		return ""
+		slog.WarnContext(
+			ctx,
+			"git-rest: read disk task file for lock guard failed",
+			"path",
+			path,
+			"error",
+			err.Error(),
+		)
+		return "", false
 	}
-	return lockFieldSignature(data)
-}
-
-// remoteTaskFileContent returns the task file's content at the last known
-// remote head. ok is false when no remote head is known or the file is absent
-// at that head; a showFileAt error other than ErrNotFound is logged WARN.
-func (g *git) remoteTaskFileContent(ctx context.Context, path string) ([]byte, bool) {
-	head, err := g.lastKnownRemoteHead(ctx)
-	if err != nil {
-		return nil, false
-	}
-	content, err := g.showFileAt(ctx, head, path)
-	if err != nil {
-		if !errors.Is(err, ErrNotFound) {
-			slog.WarnContext(
-				ctx,
-				"git-rest: read remote task file for lock guard failed",
-				"path",
-				path,
-				"head",
-				head,
-				"error",
-				err.Error(),
-			)
-		}
-		return nil, false
-	}
-	return content, true
+	return lockFieldSignature(data), true
 }
 
 // remoteTaskFileLockSignature returns the canonical lock-field signature of
-// the task file at the last known remote head, or empty when unavailable.
-func (g *git) remoteTaskFileLockSignature(ctx context.Context, path string) string {
-	content, ok := g.remoteTaskFileContent(ctx, path)
-	if !ok {
-		return ""
+// the task file at the last known remote head and whether that signature is
+// known. A file absent at that head is unknown (ok false): the known head may
+// be stale — older than the page's creation — so "absent at the head" must not
+// be read as "no lock fields" while the disk copy carries some. An unknown
+// remote head or a read failure is unknown too (ok false, logged WARN).
+func (g *git) remoteTaskFileLockSignature(
+	ctx context.Context,
+	path string,
+) (string, bool) {
+	head, err := g.lastKnownRemoteHead(ctx)
+	if err != nil {
+		return "", false
 	}
-	return lockFieldSignature(content)
+	content, err := g.showFileAt(ctx, head, path)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", false
+		}
+		slog.WarnContext(
+			ctx,
+			"git-rest: read remote task file for lock guard failed",
+			"path",
+			path,
+			"head",
+			head,
+			"error",
+			err.Error(),
+		)
+		return "", false
+	}
+	return lockFieldSignature(content), true
 }
 
 // lockFieldSignature returns a canonical representation of every top-level
@@ -166,6 +167,16 @@ func yamlNodeSignature(node *yaml.Node) string {
 			parts = append(parts, yamlNodeSignature(item))
 		}
 		return "q:[" + strings.Join(parts, ",") + "]"
+	case yaml.MappingNode:
+		parts := make([]string, 0, len(node.Content)/2)
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			parts = append(
+				parts,
+				node.Content[i].Value+"="+yamlNodeSignature(node.Content[i+1]),
+			)
+		}
+		sort.Strings(parts)
+		return "m:{" + strings.Join(parts, ",") + "}"
 	default:
 		return "k:" + strconv.Itoa(int(node.Kind)) + ":" + node.Value
 	}

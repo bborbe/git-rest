@@ -39,13 +39,13 @@ func lockTestRequest(id string, keys ...string) git.LockRequest {
 	}
 }
 
-func newLockFixture(t *testing.T) (bare, clone string, client git.Git) {
+func newLockFixture(t ginkgoTestT) (bare, clone string, client git.Git) {
 	t.Helper()
 	return newLockFixtureCore(t, nil, libtime.NewCurrentDateTime())
 }
 
 func newLockFixtureWithFiles(
-	t *testing.T,
+	t ginkgoTestT,
 	files map[string]string,
 	options ...git.GitOption,
 ) (bare, clone string, client git.Git) {
@@ -54,7 +54,7 @@ func newLockFixtureWithFiles(
 }
 
 func newLockFixtureCore(
-	t *testing.T,
+	t ginkgoTestT,
 	files map[string]string,
 	clock libtime.CurrentDateTimeGetter,
 	options ...git.GitOption,
@@ -412,7 +412,7 @@ func TestLockLastKnownRemoteHeadFollowsFetchAndPush(t *testing.T) {
 	}
 }
 
-func remoteHead(t *testing.T, bare string) string {
+func remoteHead(t ginkgoTestT, bare string) string {
 	t.Helper()
 	return strings.TrimSpace(mustGit(t, bare, "rev-parse", "refs/heads/main"))
 }
@@ -468,7 +468,7 @@ func waitForFile(t *testing.T, path string, timeout time.Duration) {
 	t.Fatalf("timed out waiting for %s", path)
 }
 
-func captureSlog(t *testing.T) *bytes.Buffer {
+func captureSlog(t ginkgoTestT) *bytes.Buffer {
 	t.Helper()
 	buf := &bytes.Buffer{}
 	previous := slog.Default()

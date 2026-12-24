@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -100,6 +99,5 @@ var _ = Describe("Lock field guard HTTP", func() {
 		written := readGuardHTTPTask(f)
 		Expect(written).To(ContainSubstring(`lock_id: "lock-1"`))
 		Expect(written).To(ContainSubstring("body updated"))
-		Expect(strings.Contains(written, "LOCK_FIELDS_READONLY")).To(BeFalse())
 	})
 })

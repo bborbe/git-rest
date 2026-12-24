@@ -72,6 +72,9 @@ func (m *repoMutex) Unlock() {
 // grant on to the next waiter (or releases it) before returning ctx.Err(), so
 // it never returns while still holding the grant.
 func (m *repoMutex) lock(ctx context.Context, priority bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	m.mu.Lock()
 	if !m.held {
 		m.held = true

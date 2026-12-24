@@ -12,17 +12,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
-	"testing"
 	"time"
 
 	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/git-rest/pkg/git"
 )
 
 const largeLiveFolderSize = 40496
+
+// ginkgoTestT is the subset of *testing.T and GinkgoT() the lock index
+// fixtures need, so both stdlib tests and Ginkgo specs can share them.
+type ginkgoTestT interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	TempDir() string
+	Cleanup(func())
+}
 
 // fastImportFile is one file command in a git fast-import commit.
 type fastImportFile struct {
@@ -65,7 +74,7 @@ func buildFastImportCommit(
 }
 
 // runFastImport pipes stream into git fast-import in repoPath.
-func runFastImport(t *testing.T, repoPath string, stream []byte) {
+func runFastImport(t ginkgoTestT, repoPath string, stream []byte) {
 	t.Helper()
 	cmd := exec.Command("git", "fast-import", "--quiet")
 	cmd.Dir = repoPath
@@ -95,7 +104,9 @@ func lockedTaskContent(id string, keys ...string) string {
 // newLargeLiveFolderFixture builds a bare repository whose single commit on
 // main holds exactly 40,496 small *.md files in "25 Tasks". The working tree is
 // never materialized.
-func newLargeLiveFolderFixture(t *testing.T) (repoPath string, baseHead string, folder string) {
+func newLargeLiveFolderFixture(
+	t ginkgoTestT,
+) (repoPath string, baseHead string, folder string) {
 	t.Helper()
 	root := t.TempDir()
 	repoPath = filepath.Join(root, "repo.git")
@@ -147,7 +158,7 @@ func newLargeLiveFolderFixture(t *testing.T) (repoPath string, baseHead string, 
 // exactly three files in folder (one adds a lock, one changes a lock, one
 // removes lock fields) and deletes one file.
 func addSecondFixtureCommit(
-	t *testing.T,
+	t ginkgoTestT,
 	repoPath, baseHead, folder string,
 ) (newHead string) {
 	t.Helper()
@@ -175,7 +186,10 @@ func addSecondFixtureCommit(
 }
 
 // newSmallIndexRepo builds a non-bare repository with one commit on main.
-func newSmallIndexRepo(t *testing.T, files map[string]string) (repoPath, head string) {
+func newSmallIndexRepo(
+	t ginkgoTestT,
+	files map[string]string,
+) (repoPath, head string) {
 	t.Helper()
 	root := t.TempDir()
 	repoPath = filepath.Join(root, "repo")
@@ -189,7 +203,7 @@ func newSmallIndexRepo(t *testing.T, files map[string]string) (repoPath, head st
 }
 
 // writeIndexFiles writes files into repoPath, creating parent directories.
-func writeIndexFiles(t *testing.T, repoPath string, files map[string]string) {
+func writeIndexFiles(t ginkgoTestT, repoPath string, files map[string]string) {
 	t.Helper()
 	for path, content := range files {
 		fullPath := filepath.Join(repoPath, path)
@@ -205,7 +219,7 @@ func writeIndexFiles(t *testing.T, repoPath string, files map[string]string) {
 // commitIndexChanges commits changed and deleted working-tree files and
 // returns the new head.
 func commitIndexChanges(
-	t *testing.T,
+	t ginkgoTestT,
 	repoPath string,
 	changed map[string]string,
 	deleted []string,
@@ -224,7 +238,11 @@ func commitIndexChanges(
 
 // commitOrphanIndexHead creates an orphan commit holding files and returns its
 // SHA.
-func commitOrphanIndexHead(t *testing.T, repoPath string, files map[string]string) string {
+func commitOrphanIndexHead(
+	t ginkgoTestT,
+	repoPath string,
+	files map[string]string,
+) string {
 	t.Helper()
 	ordered := make([]fastImportFile, 0, len(files))
 	for path, content := range files {
@@ -238,251 +256,43 @@ func commitOrphanIndexHead(t *testing.T, repoPath string, files map[string]strin
 	return strings.TrimSpace(mustGit(t, repoPath, "rev-parse", "refs/heads/orphan"))
 }
 
-func TestLockIndexFirstCheckFullReadAndIncrementalReadsOnlyChanged(t *testing.T) {
-	start := time.Now()
-	logs := captureSlog(t)
-	repoPath, baseHead, folder := newLargeLiveFolderFixture(t)
-	reads := 0
-	handle := git.NewLockIndexTestHandle(repoPath, &reads)
-	ctx := context.Background()
-
-	firstStart := time.Now()
-	locks, err := handle.Check(ctx, baseHead, folder)
-	firstDuration := time.Since(firstStart)
-	if err != nil {
-		t.Fatalf("first check: %v", err)
-	}
-	if reads != largeLiveFolderSize {
-		t.Fatalf("first check reads = %d, want %d", reads, largeLiveFolderSize)
-	}
-	if handle.FullReads() != 1 {
-		t.Fatalf("first check full reads = %d, want 1", handle.FullReads())
-	}
-	t.Logf("lock index check: files_read=%d duration=%s", reads, firstDuration)
-	assertRebuiltLogDurationUnder(t, logs.String(), 30*time.Second)
-	if got := locks[folder+"/locked-change.md"].LockID; got != "lock-change" {
-		t.Fatalf("locked-change lock id = %q, want lock-change", got)
-	}
-	if got := locks[folder+"/locked-clear.md"].LockID; got != "lock-clear" {
-		t.Fatalf("locked-clear lock id = %q, want lock-clear", got)
-	}
-	if len(locks) != 2 {
-		t.Fatalf("first check stored %d locks, want 2", len(locks))
-	}
-
-	newHead := addSecondFixtureCommit(t, repoPath, baseHead, folder)
-	before := reads
-	incrementalStart := time.Now()
-	locks, err = handle.Check(ctx, newHead, folder)
-	incrementalDuration := time.Since(incrementalStart)
-	if err != nil {
-		t.Fatalf("incremental check: %v", err)
-	}
-	delta := reads - before
-	if delta > 4 {
-		t.Fatalf("incremental check read %d files, want <= 4", delta)
-	}
-	if handle.FullReads() != 1 {
-		t.Fatalf("incremental check full reads = %d, want 1", handle.FullReads())
-	}
-	t.Logf("lock index check: files_read=%d duration=%s", delta, incrementalDuration)
-	assertSecondCommitLocks(t, locks, folder)
-	head, stored := handle.FolderEntryForTest(folder)
-	if head != newHead {
-		t.Fatalf("folder head = %s, want %s", head, newHead)
-	}
-	if len(stored) != 2 {
-		t.Fatalf("folder entry stored %d locks, want 2", len(stored))
-	}
-	if total := time.Since(start); total > 30*time.Second {
-		t.Fatalf(
-			"test took %s (first check %s, incremental check %s), want under 30s",
-			total,
-			firstDuration,
-			incrementalDuration,
-		)
-	}
-}
-
 // assertRebuiltLogDurationUnder checks the lock index rebuilt log line carries
 // a duration= value under limit.
-func assertRebuiltLogDurationUnder(t *testing.T, logs string, limit time.Duration) {
-	t.Helper()
+func assertRebuiltLogDurationUnder(logs string, limit time.Duration) {
+	GinkgoHelper()
+	found := false
 	for _, line := range strings.Split(logs, "\n") {
 		if !strings.Contains(line, "git-rest: lock index rebuilt") {
 			continue
 		}
+		found = true
 		idx := strings.Index(line, "duration=")
-		if idx < 0 {
-			t.Fatalf("rebuilt log line has no duration=: %s", line)
-		}
+		Expect(idx).To(BeNumerically(">=", 0), "rebuilt log line has no duration=: %s", line)
 		fields := strings.Fields(line[idx+len("duration="):])
-		if len(fields) == 0 {
-			t.Fatalf("rebuilt log line has empty duration: %s", line)
-		}
+		Expect(fields).NotTo(BeEmpty(), "rebuilt log line has empty duration: %s", line)
 		parsed, err := time.ParseDuration(fields[0])
-		if err != nil {
-			t.Fatalf("parse rebuilt duration %q: %v", fields[0], err)
-		}
-		if parsed >= limit {
-			t.Fatalf("rebuilt duration = %s, want under %s", parsed, limit)
-		}
+		Expect(err).NotTo(HaveOccurred(), "parse rebuilt duration %q", fields[0])
+		Expect(parsed).To(BeNumerically("<", limit), "rebuilt duration want under %s", limit)
 		return
 	}
-	t.Fatalf("missing lock index rebuilt log line:\n%s", logs)
+	Expect(found).To(BeTrue(), "missing lock index rebuilt log line:\n%s", logs)
 }
 
 // assertSecondCommitLocks checks the index after addSecondFixtureCommit.
-func assertSecondCommitLocks(t *testing.T, locks map[string]git.LockFields, folder string) {
-	t.Helper()
-	if got := locks[folder+"/locked-add.md"].LockID; got != "lock-added" {
-		t.Fatalf("locked-add lock id = %q, want lock-added", got)
-	}
-	if got := locks[folder+"/locked-change.md"].LockID; got != "lock-change-2" {
-		t.Fatalf("locked-change lock id = %q, want lock-change-2", got)
-	}
-	if _, ok := locks[folder+"/locked-clear.md"]; ok {
-		t.Fatalf("locked-clear still present after lock fields removed")
-	}
-	if _, ok := locks[folder+"/deleted.md"]; ok {
-		t.Fatalf("deleted file still present in index")
-	}
-}
-
-func TestLockIndexOldHeadGoneRebuilds(t *testing.T) {
-	repoPath, head := newSmallIndexRepo(t, map[string]string{
-		"25 Tasks/a.md": lockedTaskContent("lock-a", "task/a"),
-		"25 Tasks/b.md": "---\ntitle: B\n---\nbody\n",
-	})
-	reads := 0
-	handle := git.NewLockIndexTestHandle(repoPath, &reads)
-	ctx := context.Background()
-	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
-		t.Fatalf("initial check: %v", err)
-	}
-	if handle.FullReads() != 1 || reads != 2 {
-		t.Fatalf("initial check fullReads=%d reads=%d, want 1/2", handle.FullReads(), reads)
-	}
-
-	orphan := commitOrphanIndexHead(t, repoPath, map[string]string{
-		"25 Tasks/a.md": "---\ntitle: A\n---\nbody\n",
-		"25 Tasks/c.md": lockedTaskContent("lock-c", "task/c"),
-	})
-	before := reads
-	locks, err := handle.Check(ctx, orphan, "25 Tasks")
-	if err != nil {
-		t.Fatalf("orphan check: %v", err)
-	}
-	if handle.FullReads() != 2 || reads-before != 2 {
-		t.Fatalf("orphan check fullReads=%d reads=%d, want 2/2", handle.FullReads(), reads-before)
-	}
-	if _, ok := locks["25 Tasks/a.md"]; ok {
-		t.Fatalf("old lock survived orphan rebuild")
-	}
-	if got := locks["25 Tasks/c.md"].LockID; got != "lock-c" {
-		t.Fatalf("orphan lock id = %q, want lock-c", got)
-	}
-
-	handle.SetFolderHeadForTest("25 Tasks", "0123456789abcdef0123456789abcdef01234567")
-	before = reads
-	if _, err = handle.Check(ctx, orphan, "25 Tasks"); err != nil {
-		t.Fatalf("unknown head check: %v", err)
-	}
-	if handle.FullReads() != 3 || reads-before != 2 {
-		t.Fatalf(
-			"unknown head check fullReads=%d reads=%d, want 3/2",
-			handle.FullReads(),
-			reads-before,
-		)
-	}
-
-	handle.SetFolderHeadForTest("25 Tasks", "")
-	before = reads
-	if _, err = handle.Check(ctx, orphan, "25 Tasks"); err != nil {
-		t.Fatalf("empty head check: %v", err)
-	}
-	if handle.FullReads() != 4 || reads-before != 2 {
-		t.Fatalf(
-			"empty head check fullReads=%d reads=%d, want 4/2",
-			handle.FullReads(),
-			reads-before,
-		)
-	}
-}
-
-func TestLockIndexSeesLockPushedByAnotherInstance(t *testing.T) {
-	bare, _, clientB := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/third.md": "---\ntitle: Third\n---\nbody\n",
-	})
-	root := filepath.Dir(bare)
-	cloneA := filepath.Join(root, "clone-a")
-	mustGit(t, root, "clone", bare, cloneA)
-	configureClaimIdentity(t, cloneA)
-	clientA := git.New(
-		cloneA,
-		&noopMetrics{},
-		libtime.NewCurrentDateTime(),
-		"",
-		git.NewMarkerResolver(cloneA),
-		git.WithLockEnabled(true),
-		git.WithCluster("test"),
-	)
-	ctx := context.Background()
-	if _, err := clientB.TakeLock(
-		ctx,
-		"25 Tasks/other.md",
-		lockTestRequest("prime-lock", "task/prime"),
-	); err != nil {
-		t.Fatalf("prime B: %v", err)
-	}
-	if _, err := clientA.TakeLock(
-		ctx,
-		"25 Tasks/task.md",
-		lockTestRequest("a-lock", "pr/o/r/1"),
-	); err != nil {
-		t.Fatalf("take on A: %v", err)
-	}
-	_, err := clientB.TakeLock(
-		ctx,
-		"25 Tasks/third.md",
-		lockTestRequest("b-lock", "pr/o/r/1"),
-	)
-	var held *git.LockHeldError
-	if !errors.As(err, &held) {
-		t.Fatalf("expected LockHeldError, got %v", err)
-	}
-	if held.LockID != "a-lock" {
-		t.Fatalf("blocking lock id = %q, want a-lock", held.LockID)
-	}
-}
-
-func TestLockIndexReadErrorLeavesHeadUnchanged(t *testing.T) {
-	repoPath, head := newSmallIndexRepo(t, map[string]string{
-		"25 Tasks/a.md": lockedTaskContent("lock-a", "task/a"),
-	})
-	newHead := commitIndexChanges(t, repoPath, map[string]string{
-		"25 Tasks/a.md": lockedTaskContent("lock-a-2", "task/a"),
-	}, nil)
-	ctx := context.Background()
-
-	t.Run("readFile", func(t *testing.T) {
-		testLockIndexIncrementalReadFileError(ctx, t, repoPath, head, newHead)
-	})
-	t.Run("readFiles", func(t *testing.T) {
-		testLockIndexFullReadFilesError(ctx, t, repoPath, head, newHead)
-	})
-	t.Run("listFolder", func(t *testing.T) {
-		testLockIndexListFolderError(ctx, t, repoPath, head, newHead)
-	})
-	t.Run("changedPaths", func(t *testing.T) {
-		testLockIndexChangedPathsError(ctx, t, repoPath, head, newHead)
-	})
+func assertSecondCommitLocks(locks map[string]git.LockFields, folder string) {
+	GinkgoHelper()
+	Expect(locks[folder+"/locked-add.md"].LockID).To(Equal("lock-added"))
+	Expect(locks[folder+"/locked-change.md"].LockID).To(Equal("lock-change-2"))
+	_, ok := locks[folder+"/locked-clear.md"]
+	Expect(ok).To(BeFalse(), "locked-clear still present after lock fields removed")
+	_, ok = locks[folder+"/deleted.md"]
+	Expect(ok).To(BeFalse(), "deleted file still present in index")
 }
 
 // newIndexHandleAtHead returns a handle whose index has been checked at head.
 func newIndexHandleAtHead(
 	ctx context.Context,
-	t *testing.T,
+	t ginkgoTestT,
 	repoPath, head string,
 ) *git.LockIndexTestHandle {
 	t.Helper()
@@ -494,457 +304,504 @@ func newIndexHandleAtHead(
 	return handle
 }
 
-func testLockIndexIncrementalReadFileError(
-	ctx context.Context,
-	t *testing.T,
-	repoPath, head, newHead string,
-) {
-	t.Helper()
-	handle := newIndexHandleAtHead(ctx, t, repoPath, head)
-	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-	sentinel := errors.New("injected read failure")
-	handle.SetDepsForTest(
-		func(context.Context, string, string) ([]byte, error) {
-			return nil, sentinel
-		},
-		nil,
-		nil,
-		nil,
-		nil,
-	)
-	_, err := handle.Check(ctx, newHead, "25 Tasks")
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("expected wrapped read error, got %v", err)
-	}
-	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
-}
-
-func testLockIndexFullReadFilesError(
-	ctx context.Context,
-	t *testing.T,
-	repoPath, head, newHead string,
-) {
-	t.Helper()
-	handle := newIndexHandleAtHead(ctx, t, repoPath, head)
-	handle.SetFolderHeadForTest("25 Tasks", "")
-	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-	sentinel := errors.New("injected batch read failure")
-	handle.SetDepsForTest(
-		nil,
-		func(context.Context, string, []string) (map[string][]byte, error) {
-			return nil, sentinel
-		},
-		nil,
-		nil,
-		nil,
-	)
-	_, err := handle.Check(ctx, newHead, "25 Tasks")
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("expected wrapped batch read error, got %v", err)
-	}
-	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
-}
-
-func testLockIndexListFolderError(
-	ctx context.Context,
-	t *testing.T,
-	repoPath, head, newHead string,
-) {
-	t.Helper()
-	handle := newIndexHandleAtHead(ctx, t, repoPath, head)
-	handle.SetFolderHeadForTest("25 Tasks", "")
-	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-	sentinel := errors.New("injected list failure")
-	handle.SetDepsForTest(
-		nil,
-		nil,
-		func(context.Context, string, string) ([]string, error) {
-			return nil, sentinel
-		},
-		nil,
-		nil,
-	)
-	_, err := handle.Check(ctx, newHead, "25 Tasks")
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("expected wrapped list error, got %v", err)
-	}
-	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
-}
-
-func testLockIndexChangedPathsError(
-	ctx context.Context,
-	t *testing.T,
-	repoPath, head, newHead string,
-) {
-	t.Helper()
-	handle := newIndexHandleAtHead(ctx, t, repoPath, head)
-	wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
-	sentinel := errors.New("injected diff failure")
-	handle.SetDepsForTest(
-		nil,
-		nil,
-		nil,
-		func(context.Context, string, string) ([]string, error) {
-			return nil, sentinel
-		},
-		nil,
-	)
-	_, err := handle.Check(ctx, newHead, "25 Tasks")
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("expected wrapped diff error, got %v", err)
-	}
-	assertFolderEntryUnchanged(t, handle, wantHead, wantLocks)
-}
-
-func TestLockIndexReadFolderFilesErrors(t *testing.T) {
-	ctx := context.Background()
-	head := "0123456789abcdef0123456789abcdef01234567"
-	const target = "25 Tasks/task.md"
-	const oid = "0123456789abcdef0123456789abcdef01234567"
-
-	t.Run("missing line omits path", func(t *testing.T) {
-		testCatFileBatchMissingLine(ctx, t, head, target, oid)
-	})
-	t.Run("malformed responses", func(t *testing.T) {
-		testCatFileBatchMalformedResponses(ctx, t, head, target, oid)
-	})
-	t.Run("non-zero exit", func(t *testing.T) {
-		testCatFileBatchNonZeroExit(ctx, t, head, target)
-	})
-	t.Run("real repo batch read", func(t *testing.T) {
-		testCatFileBatchRealRepo(ctx, t)
-	})
-}
-
-func testCatFileBatchMissingLine(
-	ctx context.Context,
-	t *testing.T,
-	head, target, oid string,
-) {
-	t.Helper()
-	out := []byte(
-		head + ":" + target + " missing\n" +
-			oid + " blob 5\nhello\n",
-	)
-	files, err := git.ParseCatFileBatchOutputForTest(
-		ctx,
-		head,
-		[]string{target, "25 Tasks/present.md"},
-		out,
-	)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if _, ok := files[target]; ok {
-		t.Fatalf("missing path present in result")
-	}
-	if got := string(files["25 Tasks/present.md"]); got != "hello" {
-		t.Fatalf("present content = %q, want hello", got)
-	}
-}
-
-func testCatFileBatchMalformedResponses(
-	ctx context.Context,
-	t *testing.T,
-	head, target, oid string,
-) {
-	t.Helper()
-	cases := []struct {
-		name string
-		out  string
-	}{
-		{name: "non-blob object", out: oid + " tree 0\n\n"},
-		{name: "malformed header", out: "not a valid header\n"},
-		{name: "short read", out: oid + " blob 100\nshort\n"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := git.ParseCatFileBatchOutputForTest(
-				ctx,
-				head,
-				[]string{target},
-				[]byte(tc.out),
-			)
-			if err == nil || !strings.Contains(err.Error(), target) {
-				t.Fatalf("expected error naming %s, got %v", target, err)
-			}
-		})
-	}
-}
-
-func testCatFileBatchNonZeroExit(
-	ctx context.Context,
-	t *testing.T,
-	head, target string,
-) {
-	t.Helper()
-	binDir := t.TempDir()
-	script := "#!/bin/sh\ncat >/dev/null\necho 'fatal: injected cat-file failure' >&2\nexit 1\n"
-	if err := os.WriteFile(
-		filepath.Join(binDir, "git"),
-		[]byte(script),
-		0o700,
-	); err != nil {
-		t.Fatalf("write fake git: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, err := git.ReadFolderFilesForTest(ctx, t.TempDir(), head, []string{target})
-	if err == nil {
-		t.Fatalf("expected error for non-zero git exit")
-	}
-}
-
-func testCatFileBatchRealRepo(ctx context.Context, t *testing.T) {
-	t.Helper()
-	repoPath, repoHead := newSmallIndexRepo(t, map[string]string{
-		"25 Tasks/present.md": "hello",
-	})
-	files, err := git.ReadFolderFilesForTest(ctx, repoPath, repoHead, []string{
-		"25 Tasks/present.md",
-		"25 Tasks/absent.md",
-	})
-	if err != nil {
-		t.Fatalf("batch read: %v", err)
-	}
-	if got := string(files["25 Tasks/present.md"]); got != "hello" {
-		t.Fatalf("present content = %q, want hello", got)
-	}
-	if _, ok := files["25 Tasks/absent.md"]; ok {
-		t.Fatalf("absent path present in result")
-	}
-	_, err = git.ReadFolderFilesForTest(ctx, repoPath, repoHead, []string{"25 Tasks"})
-	if err == nil || !strings.Contains(err.Error(), "25 Tasks") {
-		t.Fatalf("expected tree object error naming folder, got %v", err)
-	}
-}
-
 // assertFolderEntryUnchanged checks the folder entry still matches wantHead
 // and wantLocks.
 func assertFolderEntryUnchanged(
-	t *testing.T,
 	handle *git.LockIndexTestHandle,
 	wantHead string,
 	wantLocks map[string]git.LockFields,
 ) {
-	t.Helper()
+	GinkgoHelper()
 	gotHead, gotLocks := handle.FolderEntryForTest("25 Tasks")
-	if gotHead != wantHead {
-		t.Fatalf("head = %q, want %q", gotHead, wantHead)
-	}
-	if !reflect.DeepEqual(gotLocks, wantLocks) {
-		t.Fatalf("locks = %#v, want %#v", gotLocks, wantLocks)
-	}
+	Expect(gotHead).To(Equal(wantHead))
+	Expect(gotLocks).To(Equal(wantLocks))
 }
 
-func TestLockIndexSiblingTolerance(t *testing.T) {
-	broken := "---\ntitle: [unclosed\n---\nbody\n"
-	ctx := context.Background()
-	t.Run("broken pages without locks", func(t *testing.T) {
-		testLockIndexBrokenPagesWithoutLocks(ctx, t, broken)
-	})
-	t.Run("broken page with readable live lock", func(t *testing.T) {
-		testLockIndexBrokenPageLiveLock(ctx, t)
-	})
-	t.Run("broken page with unreadable keys", func(t *testing.T) {
-		testLockIndexBrokenPageUnreadableKeys(ctx, t)
-	})
-	t.Run("skip warning once per head", func(t *testing.T) {
-		testLockIndexSkipWarningOncePerHead(ctx, t, broken)
-	})
-}
+var _ = Describe("LockIndex", func() {
+	Context("first check full read and incremental read of only changed files", func() {
+		It("reads every file once then only the changed files", func() {
+			start := time.Now()
+			logs := captureSlog(GinkgoT())
+			repoPath, baseHead, folder := newLargeLiveFolderFixture(GinkgoT())
+			reads := 0
+			handle := git.NewLockIndexTestHandle(repoPath, &reads)
+			ctx := context.Background()
 
-func testLockIndexBrokenPagesWithoutLocks(ctx context.Context, t *testing.T, broken string) {
-	t.Helper()
-	_, _, client := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/broken1.md": broken,
-		"25 Tasks/broken2.md": broken,
-		"25 Tasks/broken3.md": broken,
-	})
-	if _, err := client.TakeLock(
-		ctx,
-		"25 Tasks/task.md",
-		lockTestRequest("lock-1"),
-	); err != nil {
-		t.Fatalf("TakeLock with broken siblings without locks: %v", err)
-	}
-}
+			firstStart := time.Now()
+			locks, err := handle.Check(ctx, baseHead, folder)
+			firstDuration := time.Since(firstStart)
+			Expect(err).NotTo(HaveOccurred(), "first check")
+			Expect(reads).To(Equal(largeLiveFolderSize))
+			Expect(handle.FullReads()).To(Equal(1))
+			GinkgoWriter.Printf(
+				"lock index check: files_read=%d duration=%s",
+				reads,
+				firstDuration,
+			)
+			assertRebuiltLogDurationUnder(logs.String(), 30*time.Second)
+			Expect(locks[folder+"/locked-change.md"].LockID).To(Equal("lock-change"))
+			Expect(locks[folder+"/locked-clear.md"].LockID).To(Equal("lock-clear"))
+			Expect(locks).To(HaveLen(2))
 
-func testLockIndexBrokenPageLiveLock(ctx context.Context, t *testing.T) {
-	t.Helper()
-	sibling := "---\ntitle: [unclosed\n" +
-		"lock_id: \"sibling-lock\"\n" +
-		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
-		"lock_keys: [\"pr/o/r/1\"]\n---\nbody\n"
-	_, _, client := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/broken.md": sibling,
+			newHead := addSecondFixtureCommit(GinkgoT(), repoPath, baseHead, folder)
+			before := reads
+			incrementalStart := time.Now()
+			locks, err = handle.Check(ctx, newHead, folder)
+			incrementalDuration := time.Since(incrementalStart)
+			Expect(err).NotTo(HaveOccurred(), "incremental check")
+			delta := reads - before
+			Expect(delta).To(BeNumerically("<=", 4))
+			Expect(handle.FullReads()).To(Equal(1))
+			GinkgoWriter.Printf(
+				"lock index check: files_read=%d duration=%s",
+				delta,
+				incrementalDuration,
+			)
+			assertSecondCommitLocks(locks, folder)
+			head, stored := handle.FolderEntryForTest(folder)
+			Expect(head).To(Equal(newHead))
+			Expect(stored).To(HaveLen(2))
+			total := time.Since(start)
+			Expect(total).To(BeNumerically("<", 30*time.Second),
+				"first check %s, incremental check %s",
+				firstDuration, incrementalDuration)
+		})
 	})
-	_, err := client.TakeLock(
-		ctx,
-		"25 Tasks/task.md",
-		lockTestRequest("lock-1", "pr/o/r/1"),
-	)
-	var held *git.LockHeldError
-	if !errors.As(err, &held) {
-		t.Fatalf("expected LockHeldError, got %v", err)
-	}
-	if held.LockID != "sibling-lock" {
-		t.Fatalf("blocking lock id = %q, want sibling-lock", held.LockID)
-	}
-}
 
-func testLockIndexBrokenPageUnreadableKeys(ctx context.Context, t *testing.T) {
-	t.Helper()
-	logs := captureSlog(t)
-	sibling := "---\ntitle: [unclosed\n" +
-		"lock_id: \"sibling-lock\"\n" +
-		"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
-		"lock_keys: [unclosed\n---\nbody\n"
-	_, _, client := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/broken.md": sibling,
-	})
-	if _, err := client.TakeLock(
-		ctx,
-		"25 Tasks/task.md",
-		lockTestRequest("lock-1"),
-	); err != nil {
-		t.Fatalf("take on another page blocked by unreadable sibling: %v", err)
-	}
-	if !strings.Contains(
-		logs.String(),
-		"git-rest: sibling page with unreadable lock keys blocks only itself",
-	) {
-		t.Fatalf("missing unreadable-keys warning:\n%s", logs.String())
-	}
-	if !strings.Contains(logs.String(), "25 Tasks/broken.md") {
-		t.Fatalf("warning does not name sibling path:\n%s", logs.String())
-	}
-	_, err := client.TakeLock(
-		ctx,
-		"25 Tasks/broken.md",
-		lockTestRequest("lock-2", "task/broken"),
-	)
-	if !errors.Is(err, git.ErrMissingFrontmatter) {
-		t.Fatalf("take of broken page: expected ErrMissingFrontmatter, got %v", err)
-	}
-}
+	Context("old head gone", func() {
+		It("rebuilds the folder index", func() {
+			repoPath, head := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/a.md": lockedTaskContent("lock-a", "task/a"),
+				"25 Tasks/b.md": "---\ntitle: B\n---\nbody\n",
+			})
+			reads := 0
+			handle := git.NewLockIndexTestHandle(repoPath, &reads)
+			ctx := context.Background()
+			_, err := handle.Check(ctx, head, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "initial check")
+			Expect(handle.FullReads()).To(Equal(1))
+			Expect(reads).To(Equal(2))
 
-func testLockIndexSkipWarningOncePerHead(ctx context.Context, t *testing.T, broken string) {
-	t.Helper()
-	logs := captureSlog(t)
-	_, _, client := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/broken1.md": broken,
-		"25 Tasks/broken2.md": broken,
-		"25 Tasks/broken3.md": broken,
-		"25 Tasks/locked.md":  lockedTaskContent("lock-live", "pr/o/r/1"),
+			orphan := commitOrphanIndexHead(GinkgoT(), repoPath, map[string]string{
+				"25 Tasks/a.md": "---\ntitle: A\n---\nbody\n",
+				"25 Tasks/c.md": lockedTaskContent("lock-c", "task/c"),
+			})
+			before := reads
+			locks, err := handle.Check(ctx, orphan, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "orphan check")
+			Expect(handle.FullReads()).To(Equal(2))
+			Expect(reads - before).To(Equal(2))
+			_, ok := locks["25 Tasks/a.md"]
+			Expect(ok).To(BeFalse(), "old lock survived orphan rebuild")
+			Expect(locks["25 Tasks/c.md"].LockID).To(Equal("lock-c"))
+
+			handle.SetFolderHeadForTest("25 Tasks", "0123456789abcdef0123456789abcdef01234567")
+			before = reads
+			_, err = handle.Check(ctx, orphan, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "unknown head check")
+			Expect(handle.FullReads()).To(Equal(3))
+			Expect(reads - before).To(Equal(2))
+
+			handle.SetFolderHeadForTest("25 Tasks", "")
+			before = reads
+			_, err = handle.Check(ctx, orphan, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "empty head check")
+			Expect(handle.FullReads()).To(Equal(4))
+			Expect(reads - before).To(Equal(2))
+		})
 	})
-	for i := 0; i < 2; i++ {
-		_, err := client.TakeLock(
-			ctx,
-			"25 Tasks/task.md",
-			lockTestRequest("lock-1", "pr/o/r/1"),
+
+	Context("lock pushed by another instance", func() {
+		It("sees the lock pushed by another instance", func() {
+			bare, _, clientB := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/third.md": "---\ntitle: Third\n---\nbody\n",
+			})
+			root := filepath.Dir(bare)
+			cloneA := filepath.Join(root, "clone-a")
+			mustGit(GinkgoT(), root, "clone", bare, cloneA)
+			configureClaimIdentity(GinkgoT(), cloneA)
+			clientA := git.New(
+				cloneA,
+				&noopMetrics{},
+				libtime.NewCurrentDateTime(),
+				"",
+				git.NewMarkerResolver(cloneA),
+				git.WithLockEnabled(true),
+				git.WithCluster("test"),
+			)
+			ctx := context.Background()
+			_, err := clientB.TakeLock(
+				ctx,
+				"25 Tasks/other.md",
+				lockTestRequest("prime-lock", "task/prime"),
+			)
+			Expect(err).NotTo(HaveOccurred(), "prime B")
+			_, err = clientA.TakeLock(
+				ctx,
+				"25 Tasks/task.md",
+				lockTestRequest("a-lock", "pr/o/r/1"),
+			)
+			Expect(err).NotTo(HaveOccurred(), "take on A")
+			_, err = clientB.TakeLock(
+				ctx,
+				"25 Tasks/third.md",
+				lockTestRequest("b-lock", "pr/o/r/1"),
+			)
+			var held *git.LockHeldError
+			Expect(errors.As(err, &held)).To(BeTrue(), "expected LockHeldError, got %v", err)
+			Expect(held.LockID).To(Equal("a-lock"))
+		})
+	})
+
+	Context("read error leaves head unchanged", func() {
+		var ctx context.Context
+		var repoPath, head, newHead string
+
+		BeforeEach(func() {
+			ctx = context.Background()
+			repoPath, head = newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/a.md": lockedTaskContent("lock-a", "task/a"),
+			})
+			newHead = commitIndexChanges(GinkgoT(), repoPath, map[string]string{
+				"25 Tasks/a.md": lockedTaskContent("lock-a-2", "task/a"),
+			}, nil)
+		})
+
+		It("keeps the folder entry unchanged when readFile fails", func() {
+			handle := newIndexHandleAtHead(ctx, GinkgoT(), repoPath, head)
+			wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+			sentinel := errors.New("injected read failure")
+			handle.SetDepsForTest(
+				func(context.Context, string, string) ([]byte, error) {
+					return nil, sentinel
+				},
+				nil,
+				nil,
+				nil,
+				nil,
+			)
+			_, err := handle.Check(ctx, newHead, "25 Tasks")
+			Expect(errors.Is(err, sentinel)).To(BeTrue(), "expected wrapped read error, got %v", err)
+			assertFolderEntryUnchanged(handle, wantHead, wantLocks)
+		})
+
+		It("keeps the folder entry unchanged when readFiles fails", func() {
+			handle := newIndexHandleAtHead(ctx, GinkgoT(), repoPath, head)
+			handle.SetFolderHeadForTest("25 Tasks", "")
+			wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+			sentinel := errors.New("injected batch read failure")
+			handle.SetDepsForTest(
+				nil,
+				func(context.Context, string, []string) (map[string][]byte, error) {
+					return nil, sentinel
+				},
+				nil,
+				nil,
+				nil,
+			)
+			_, err := handle.Check(ctx, newHead, "25 Tasks")
+			Expect(errors.Is(err, sentinel)).To(
+				BeTrue(),
+				"expected wrapped batch read error, got %v",
+				err,
+			)
+			assertFolderEntryUnchanged(handle, wantHead, wantLocks)
+		})
+
+		It("keeps the folder entry unchanged when listFolder fails", func() {
+			handle := newIndexHandleAtHead(ctx, GinkgoT(), repoPath, head)
+			handle.SetFolderHeadForTest("25 Tasks", "")
+			wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+			sentinel := errors.New("injected list failure")
+			handle.SetDepsForTest(
+				nil,
+				nil,
+				func(context.Context, string, string) ([]string, error) {
+					return nil, sentinel
+				},
+				nil,
+				nil,
+			)
+			_, err := handle.Check(ctx, newHead, "25 Tasks")
+			Expect(errors.Is(err, sentinel)).To(
+				BeTrue(),
+				"expected wrapped list error, got %v",
+				err,
+			)
+			assertFolderEntryUnchanged(handle, wantHead, wantLocks)
+		})
+
+		It("keeps the folder entry unchanged when changedPaths fails", func() {
+			handle := newIndexHandleAtHead(ctx, GinkgoT(), repoPath, head)
+			wantHead, wantLocks := handle.FolderEntryForTest("25 Tasks")
+			sentinel := errors.New("injected diff failure")
+			handle.SetDepsForTest(
+				nil,
+				nil,
+				nil,
+				func(context.Context, string, string) ([]string, error) {
+					return nil, sentinel
+				},
+				nil,
+			)
+			_, err := handle.Check(ctx, newHead, "25 Tasks")
+			Expect(errors.Is(err, sentinel)).To(
+				BeTrue(),
+				"expected wrapped diff error, got %v",
+				err,
+			)
+			assertFolderEntryUnchanged(handle, wantHead, wantLocks)
+		})
+	})
+
+	Context("readFolderFiles errors", func() {
+		const head = "0123456789abcdef0123456789abcdef01234567"
+		const target = "25 Tasks/task.md"
+		const oid = "0123456789abcdef0123456789abcdef01234567"
+		var ctx context.Context
+
+		BeforeEach(func() {
+			ctx = context.Background()
+		})
+
+		It("omits a path whose line is missing from the batch output", func() {
+			out := []byte(
+				head + ":" + target + " missing\n" +
+					oid + " blob 5\nhello\n",
+			)
+			files, err := git.ParseCatFileBatchOutputForTest(
+				ctx,
+				head,
+				[]string{target, "25 Tasks/present.md"},
+				out,
+			)
+			Expect(err).NotTo(HaveOccurred(), "parse")
+			_, ok := files[target]
+			Expect(ok).To(BeFalse(), "missing path present in result")
+			Expect(string(files["25 Tasks/present.md"])).To(Equal("hello"))
+		})
+
+		DescribeTable("malformed responses return an error naming the path",
+			func(out string) {
+				_, err := git.ParseCatFileBatchOutputForTest(
+					ctx,
+					head,
+					[]string{target},
+					[]byte(out),
+				)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring(target))
+			},
+			Entry("non-blob object", oid+" tree 0\n\n"),
+			Entry("malformed header", "not a valid header\n"),
+			Entry("short read", oid+" blob 100\nshort\n"),
 		)
-		if !errors.As(err, new(*git.LockHeldError)) {
-			t.Fatalf("take %d: expected LockHeldError, got %v", i, err)
-		}
-	}
-	if got := strings.Count(
-		logs.String(),
-		"unreadable task pages without lock fields skipped",
-	); got != 1 {
-		t.Fatalf("expected 1 skip warning, got %d:\n%s", got, logs.String())
-	}
-	if !strings.Contains(logs.String(), "count=3") {
-		t.Fatalf("skip warning missing count=3:\n%s", logs.String())
-	}
-}
 
-func TestLockIndexIgnoresOtherFolders(t *testing.T) {
-	ctx := context.Background()
-	t.Run("other folder and same folder", func(t *testing.T) {
-		testLockIndexOtherFolderAndSameFolder(ctx, t)
-	})
-	t.Run("root folder", func(t *testing.T) {
-		testLockIndexRootFolder(ctx, t)
-	})
-	t.Run("non-ASCII filename incremental", func(t *testing.T) {
-		testLockIndexNonASCIIIncremental(ctx, t)
-	})
-}
+		It("returns a wrapped error when cat-file --batch exits non-zero", func() {
+			realGit, err := exec.LookPath("git")
+			Expect(err).NotTo(HaveOccurred(), "resolve real git")
+			repoPath, repoHead := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/task.md": "hello",
+			})
+			binDir := GinkgoT().TempDir()
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" = \"cat-file\" ] && [ \"$2\" = \"--batch\" ]; then\n" +
+				"  cat >/dev/null\n" +
+				"  echo 'fatal: injected cat-file failure' >&2\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"exec " + shellQuote(realGit) + " \"$@\"\n"
+			Expect(
+				os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o700),
+			).To(Succeed(), "write fake git")
+			GinkgoT().Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			_, err = git.ReadFolderFilesForTest(ctx, repoPath, repoHead, []string{target})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cat-file batch read folder files"))
+			Expect(err.Error()).To(ContainSubstring("fatal: injected cat-file failure"))
+		})
 
-func testLockIndexOtherFolderAndSameFolder(ctx context.Context, t *testing.T) {
-	t.Helper()
-	_, _, client := newLockFixtureWithFiles(t, map[string]string{
-		"25 Tasks/locked.md": lockedTaskContent("lock-25", "pr/o/r/1"),
-		"26 Other/task.md":   "---\ntitle: Other\n---\nbody\n",
+		It("reads present and absent paths from a real repo in one batch", func() {
+			repoPath, repoHead := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/present.md": "hello",
+			})
+			files, err := git.ReadFolderFilesForTest(ctx, repoPath, repoHead, []string{
+				"25 Tasks/present.md",
+				"25 Tasks/absent.md",
+			})
+			Expect(err).NotTo(HaveOccurred(), "batch read")
+			Expect(string(files["25 Tasks/present.md"])).To(Equal("hello"))
+			_, ok := files["25 Tasks/absent.md"]
+			Expect(ok).To(BeFalse(), "absent path present in result")
+			files, err = git.ReadFolderFilesForTest(ctx, repoPath, repoHead, []string{"25 Tasks"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(files).NotTo(HaveKey("25 Tasks"))
+		})
 	})
-	if _, err := client.TakeLock(
-		ctx,
-		"26 Other/task.md",
-		lockTestRequest("take-other", "pr/o/r/1"),
-	); err != nil {
-		t.Fatalf("take in other folder blocked: %v", err)
-	}
-	_, err := client.TakeLock(
-		ctx,
-		"25 Tasks/task.md",
-		lockTestRequest("take-same", "pr/o/r/1"),
-	)
-	var held *git.LockHeldError
-	if !errors.As(err, &held) {
-		t.Fatalf("expected LockHeldError in same folder, got %v", err)
-	}
-	if held.LockID != "lock-25" {
-		t.Fatalf("blocking lock id = %q, want lock-25", held.LockID)
-	}
-}
 
-func testLockIndexRootFolder(ctx context.Context, t *testing.T) {
-	t.Helper()
-	repoPath, head := newSmallIndexRepo(t, map[string]string{
-		"a.md":     lockedTaskContent("root-lock", "task/root"),
-		"b.md":     "---\ntitle: B\n---\nbody\n",
-		"sub/c.md": lockedTaskContent("sub-lock", "task/sub"),
-	})
-	reads := 0
-	handle := git.NewLockIndexTestHandle(repoPath, &reads)
-	locks, err := handle.Check(ctx, head, ".")
-	if err != nil {
-		t.Fatalf("root check: %v", err)
-	}
-	if len(locks) != 1 {
-		t.Fatalf("root check stored %d locks, want 1: %#v", len(locks), locks)
-	}
-	if got := locks["a.md"].LockID; got != "root-lock" {
-		t.Fatalf("root lock id = %q, want root-lock", got)
-	}
-}
+	Context("sibling tolerance", func() {
+		const broken = "---\ntitle: [unclosed\n---\nbody\n"
+		var ctx context.Context
 
-func testLockIndexNonASCIIIncremental(ctx context.Context, t *testing.T) {
-	t.Helper()
-	repoPath, head := newSmallIndexRepo(t, map[string]string{
-		"25 Tasks/normal.md":   "---\ntitle: Normal\n---\nbody\n",
-		"25 Tasks/übung-任务.md": "---\ntitle: Unicode\n---\nbody\n",
+		BeforeEach(func() {
+			ctx = context.Background()
+		})
+
+		It("tolerates broken pages without locks", func() {
+			_, _, client := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/broken1.md": broken,
+				"25 Tasks/broken2.md": broken,
+				"25 Tasks/broken3.md": broken,
+			})
+			_, err := client.TakeLock(
+				ctx,
+				"25 Tasks/task.md",
+				lockTestRequest("lock-1"),
+			)
+			Expect(err).NotTo(HaveOccurred(), "TakeLock with broken siblings without locks")
+		})
+
+		It("blocks on a broken page with a readable live lock", func() {
+			sibling := "---\ntitle: [unclosed\n" +
+				"lock_id: \"sibling-lock\"\n" +
+				"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+				"lock_keys: [\"pr/o/r/1\"]\n---\nbody\n"
+			_, _, client := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/broken.md": sibling,
+			})
+			_, err := client.TakeLock(
+				ctx,
+				"25 Tasks/task.md",
+				lockTestRequest("lock-1", "pr/o/r/1"),
+			)
+			var held *git.LockHeldError
+			Expect(errors.As(err, &held)).To(BeTrue(), "expected LockHeldError, got %v", err)
+			Expect(held.LockID).To(Equal("sibling-lock"))
+		})
+
+		It("blocks only itself on a broken page with unreadable keys", func() {
+			logs := captureSlog(GinkgoT())
+			sibling := "---\ntitle: [unclosed\n" +
+				"lock_id: \"sibling-lock\"\n" +
+				"lock_valid_until: \"2099-01-01T00:00:00Z\"\n" +
+				"lock_keys: [unclosed\n---\nbody\n"
+			_, _, client := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/broken.md": sibling,
+			})
+			_, err := client.TakeLock(
+				ctx,
+				"25 Tasks/task.md",
+				lockTestRequest("lock-1"),
+			)
+			Expect(err).NotTo(HaveOccurred(), "take on another page blocked by unreadable sibling")
+			Expect(logs.String()).To(ContainSubstring(
+				"git-rest: sibling page with unreadable lock keys blocks only itself",
+			))
+			Expect(logs.String()).To(ContainSubstring("25 Tasks/broken.md"))
+			_, err = client.TakeLock(
+				ctx,
+				"25 Tasks/broken.md",
+				lockTestRequest("lock-2", "task/broken"),
+			)
+			Expect(errors.Is(err, git.ErrMissingFrontmatter)).To(
+				BeTrue(),
+				"take of broken page: expected ErrMissingFrontmatter, got %v",
+				err,
+			)
+		})
+
+		It("warns about skipped pages once per head", func() {
+			logs := captureSlog(GinkgoT())
+			_, _, client := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/broken1.md": broken,
+				"25 Tasks/broken2.md": broken,
+				"25 Tasks/broken3.md": broken,
+				"25 Tasks/locked.md":  lockedTaskContent("lock-live", "pr/o/r/1"),
+			})
+			for i := 0; i < 2; i++ {
+				_, err := client.TakeLock(
+					ctx,
+					"25 Tasks/task.md",
+					lockTestRequest("lock-1", "pr/o/r/1"),
+				)
+				Expect(errors.As(err, new(*git.LockHeldError))).To(
+					BeTrue(),
+					"take %d: expected LockHeldError, got %v",
+					i,
+					err,
+				)
+			}
+			Expect(
+				strings.Count(logs.String(), "unreadable task pages without lock fields skipped"),
+			).To(Equal(1), "expected 1 skip warning:\n%s", logs.String())
+			Expect(logs.String()).To(ContainSubstring("count=3"))
+		})
 	})
-	reads := 0
-	handle := git.NewLockIndexTestHandle(repoPath, &reads)
-	if _, err := handle.Check(ctx, head, "25 Tasks"); err != nil {
-		t.Fatalf("first check: %v", err)
-	}
-	newHead := commitIndexChanges(t, repoPath, map[string]string{
-		"25 Tasks/übung-任务.md": lockedTaskContent("unicode-lock", "task/unicode"),
-	}, nil)
-	before := reads
-	locks, err := handle.Check(ctx, newHead, "25 Tasks")
-	if err != nil {
-		t.Fatalf("incremental check: %v", err)
-	}
-	if reads-before != 1 {
-		t.Fatalf("incremental check read %d files, want 1", reads-before)
-	}
-	if got := locks["25 Tasks/übung-任务.md"].LockID; got != "unicode-lock" {
-		t.Fatalf("non-ASCII lock id = %q, want unicode-lock", got)
-	}
-	if handle.FullReads() != 1 {
-		t.Fatalf("non-ASCII incremental check full reads = %d, want 1", handle.FullReads())
-	}
-}
+
+	Context("ignores other folders", func() {
+		var ctx context.Context
+
+		BeforeEach(func() {
+			ctx = context.Background()
+		})
+
+		It("scopes locks to the folder", func() {
+			_, _, client := newLockFixtureWithFiles(GinkgoT(), map[string]string{
+				"25 Tasks/locked.md": lockedTaskContent("lock-25", "pr/o/r/1"),
+				"26 Other/task.md":   "---\ntitle: Other\n---\nbody\n",
+			})
+			_, err := client.TakeLock(
+				ctx,
+				"26 Other/task.md",
+				lockTestRequest("take-other", "pr/o/r/1"),
+			)
+			Expect(err).NotTo(HaveOccurred(), "take in other folder blocked")
+			_, err = client.TakeLock(
+				ctx,
+				"25 Tasks/task.md",
+				lockTestRequest("take-same", "pr/o/r/1"),
+			)
+			var held *git.LockHeldError
+			Expect(errors.As(err, &held)).To(
+				BeTrue(),
+				"expected LockHeldError in same folder, got %v",
+				err,
+			)
+			Expect(held.LockID).To(Equal("lock-25"))
+		})
+
+		It("handles the root folder", func() {
+			repoPath, head := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"a.md":     lockedTaskContent("root-lock", "task/root"),
+				"b.md":     "---\ntitle: B\n---\nbody\n",
+				"sub/c.md": lockedTaskContent("sub-lock", "task/sub"),
+			})
+			reads := 0
+			handle := git.NewLockIndexTestHandle(repoPath, &reads)
+			locks, err := handle.Check(ctx, head, ".")
+			Expect(err).NotTo(HaveOccurred(), "root check")
+			Expect(locks).To(HaveLen(1), "root check stored locks: %#v", locks)
+			Expect(locks["a.md"].LockID).To(Equal("root-lock"))
+		})
+
+		It("reads non-ASCII filenames incrementally", func() {
+			repoPath, head := newSmallIndexRepo(GinkgoT(), map[string]string{
+				"25 Tasks/normal.md":   "---\ntitle: Normal\n---\nbody\n",
+				"25 Tasks/übung-任务.md": "---\ntitle: Unicode\n---\nbody\n",
+			})
+			reads := 0
+			handle := git.NewLockIndexTestHandle(repoPath, &reads)
+			_, err := handle.Check(ctx, head, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "first check")
+			newHead := commitIndexChanges(GinkgoT(), repoPath, map[string]string{
+				"25 Tasks/übung-任务.md": lockedTaskContent("unicode-lock", "task/unicode"),
+			}, nil)
+			before := reads
+			locks, err := handle.Check(ctx, newHead, "25 Tasks")
+			Expect(err).NotTo(HaveOccurred(), "incremental check")
+			Expect(reads - before).To(Equal(1))
+			Expect(locks["25 Tasks/übung-任务.md"].LockID).To(Equal("unicode-lock"))
+			Expect(handle.FullReads()).To(Equal(1))
+		})
+	})
+})

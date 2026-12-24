@@ -20,6 +20,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"gopkg.in/yaml.v3"
+
+	"github.com/bborbe/git-rest/pkg/metrics"
 )
 
 // LockFields are the five lock fields stored in a task file's YAML frontmatter,
@@ -113,13 +115,14 @@ const lockPushTimeout = libtime.Duration(120 * time.Second)
 // defaultLockFetchTimeout is the default bound on the lock path's fetch.
 const defaultLockFetchTimeout = libtime.Duration(5 * time.Second)
 
-// Lock-attempt outcome label values for the lock-attempt counter.
+// Lock-attempt outcome label values for the lock-attempt counter, reusing the
+// typed closed set in pkg/metrics as the single source of truth.
 const (
-	lockResultWon       = "won"
-	lockResultRejected  = "rejected"
-	lockResultHeld      = "held"
-	lockResultExhausted = "exhausted"
-	lockResultLostReply = "lost_reply"
+	lockResultWon       = metrics.LockAttemptResultWon
+	lockResultRejected  = metrics.LockAttemptResultRejected
+	lockResultHeld      = metrics.LockAttemptResultHeld
+	lockResultExhausted = metrics.LockAttemptResultExhausted
+	lockResultLostReply = metrics.LockAttemptResultLostReply
 )
 
 // lockFieldKeys lists the five frontmatter keys owned by the lock path.
@@ -157,7 +160,7 @@ func (g *git) now() time.Time {
 
 // recordLockOutcome records one lock-attempt outcome for the lock-attempt
 // counter, labelled with the configured cluster and the served branch.
-func (g *git) recordLockOutcome(ctx context.Context, result string) {
+func (g *git) recordLockOutcome(ctx context.Context, result metrics.LockAttemptResult) {
 	cluster := g.cluster
 	if cluster == "" {
 		cluster = "unknown"
@@ -166,7 +169,7 @@ func (g *git) recordLockOutcome(ctx context.Context, result string) {
 	if b, err := g.servedBranch(ctx); err == nil && b != "" {
 		branch = b
 	}
-	g.metrics.IncLockAttempt(cluster, branch, result)
+	g.metrics.IncLockAttempt(cluster, branch, string(result))
 }
 
 // recordRemoteHead records the last known served branch head.

@@ -28,6 +28,7 @@ type pushTiming struct {
 	mu       sync.Mutex
 	lockWait time.Duration
 	measured bool
+	observed bool
 }
 
 // withPushTiming attaches a fresh pushTiming to ctx and returns both the new
@@ -62,21 +63,40 @@ func (t *pushTiming) recordLockWait(d time.Duration) {
 	t.measured = true
 }
 
-// lockWaitDuration returns the recorded lock wait, zero when none was
-// recorded or the timing is nil.
-func (t *pushTiming) lockWaitDuration() time.Duration {
+// takeLockWait returns the recorded lock wait once per operation and whether
+// this call is the one that should observe it. A retry loop calls runPushOnce
+// per attempt; observing the same wait on every attempt would double-count the
+// lock wait in the histogram. A nil timing observes 0 on every push, as before.
+func (t *pushTiming) takeLockWait() (time.Duration, bool) {
 	if t == nil {
-		return 0
+		return 0, true
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.lockWait
+	if t.observed {
+		return 0, false
+	}
+	t.observed = true
+	return t.lockWait, true
 }
 
 // recordLockWaitForContext records d on the context's pushTiming when one is
 // attached.
 func recordLockWaitForContext(ctx context.Context, d time.Duration) {
 	pushTimingFromContext(ctx).recordLockWait(d)
+}
+
+// filterLocaleEnv drops any inherited LC_ALL/LANG entries so the caller can
+// pin the locale without a duplicate key shadowing it.
+func filterLocaleEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "LC_ALL=") || strings.HasPrefix(entry, "LANG=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // pushLine is one complete newline-terminated output line and when it arrived.
@@ -99,9 +119,10 @@ type pushOutputWriter struct {
 	now     func() time.Time
 }
 
-// newPushOutputWriter returns a pushOutputWriter stamping lines with time.Now.
-func newPushOutputWriter() *pushOutputWriter {
-	return &pushOutputWriter{now: time.Now}
+// newPushOutputWriter returns a pushOutputWriter stamping lines with the
+// injected clock, so the reply timing stays controllable in tests.
+func newPushOutputWriter(now func() time.Time) *pushOutputWriter {
+	return &pushOutputWriter{now: now}
 }
 
 // Write appends p to the raw output and records every complete line in p.
@@ -224,23 +245,28 @@ func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "push" {
 		pushArgs = append([]string{args[0], "--progress"}, args[1:]...)
 	}
-	writer := newPushOutputWriter()
-	start := time.Now()
+	now := func() time.Time { return time.Time(g.currentDateTimeGetter.Now()) }
+	writer := newPushOutputWriter(now)
+	start := now()
 	// #nosec G204 -- binary is hardcoded to "git"; args are internal subcommands, not user input
 	cmd := exec.CommandContext(ctx, "git", pushArgs...)
 	cmd.Dir = g.repoPath
 	cmd.WaitDelay = gitWaitDelay
 	configureProcessGroup(cmd)
-	cmd.Env = g.childEnv()
+	// LC_ALL=C pins git's progress and answer lines to English, which the
+	// bytes-sent and reply parsers match.
+	cmd.Env = append(filterLocaleEnv(g.childEnv()), "LC_ALL=C", "LANG=C")
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 	err := cmd.Run()
-	gitRun := time.Since(start)
+	gitRun := now().Sub(start)
 	out, lines := writer.snapshot()
 
-	lockWait := pushTimingFromContext(ctx).lockWaitDuration()
+	lockWait, observeLockWait := pushTimingFromContext(ctx).takeLockWait()
 	bytesSent, reply := recordPushParts(ctx, cluster, branch, lines)
-	g.metrics.ObservePushLockWait(cluster, branch, lockWait.Seconds())
+	if observeLockWait {
+		g.metrics.ObservePushLockWait(cluster, branch, lockWait.Seconds())
+	}
 	g.metrics.ObservePushGitRun(cluster, branch, gitRun.Seconds())
 	g.metrics.ObservePushBytesSent(cluster, branch, bytesSent)
 	g.metrics.ObservePushReply(cluster, branch, reply.Seconds())
@@ -257,24 +283,22 @@ func recordPushParts(
 ) (float64, time.Duration) {
 	writingIdx, bytesSent, bytesOK := findWritingObjectsLine(lines)
 	if !bytesOK {
+		// A ref deletion pushes no pack: git prints only the deletion line, so
+		// observing 0 for both parts is the expected outcome, not a WARN.
+		for _, line := range lines {
+			if strings.Contains(line.text, "[deleted]") {
+				return 0, 0
+			}
+		}
 		slog.WarnContext(
 			ctx,
 			"git-rest: push output missing Writing objects pack size; observing 0",
 			"cluster", cluster,
 			"branch", branch,
 		)
-		bytesSent = 0
+		return 0, 0
 	}
 	var reply time.Duration
-	if !bytesOK {
-		slog.WarnContext(
-			ctx,
-			"git-rest: push output missing Writing objects line; observing reply 0",
-			"cluster", cluster,
-			"branch", branch,
-		)
-		return bytesSent, 0
-	}
 	replyAt, replyOK := findReplyTimestamp(lines, writingIdx+1)
 	if !replyOK {
 		slog.WarnContext(

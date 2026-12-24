@@ -31,7 +31,7 @@ const (
 )
 
 // mustGit runs git in dir and fails the test on a non-zero exit.
-func mustGit(t *testing.T, dir string, args ...string) string {
+func mustGit(t ginkgoTestT, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -86,7 +86,7 @@ func newClaimFixture(t *testing.T) *claimFixture {
 	}
 }
 
-func configureClaimIdentity(t *testing.T, dir string) {
+func configureClaimIdentity(t ginkgoTestT, dir string) {
 	t.Helper()
 	mustGit(t, dir, "config", "user.name", "Claim User")
 	mustGit(t, dir, "config", "user.email", "claim@example.com")

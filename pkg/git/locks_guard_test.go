@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/git-rest/pkg/git"
 )
@@ -25,7 +27,7 @@ const (
 	guardRemoteLocked = "---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_cluster: \"nuke\"\nlock_job: \"job-1\"\nlock_id: \"lock-1\"\nlock_valid_until: \"2099-01-01T00:00:00Z\"\nlock_keys: [\"task/test\"]\n---\n# Task\n\nbody after write\n"
 )
 
-func readGuardTask(t *testing.T, clone string) []byte {
+func readGuardTask(t ginkgoTestT, clone string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(clone, guardTaskPath))
 	if err != nil {
@@ -34,188 +36,215 @@ func readGuardTask(t *testing.T, clone string) []byte {
 	return data
 }
 
-func lockedGuardFixture(t *testing.T) (string, string, git.Git) {
+func lockedGuardFixture(t ginkgoTestT) (string, string, git.Git) {
 	t.Helper()
 	return newLockFixtureWithFiles(t, map[string]string{
 		guardTaskPath: guardLockedTask,
 	})
 }
 
-func TestLockGuardRefusesLockFieldChanges(t *testing.T) {
-	ctx := context.Background()
-	tests := []struct {
-		name     string
-		fixture  func(t *testing.T) (string, string, git.Git)
-		incoming string
-		wantDisk string
-	}{
-		{
-			name: "set lock fields on an unlocked file",
-			fixture: func(t *testing.T) (string, string, git.Git) {
-				return newLockFixture(t)
-			},
-			incoming: guardLockedTask,
-			wantDisk: guardBaseContent,
-		},
-		{
-			name: "change lock_id on a locked file",
-			fixture: func(t *testing.T) (string, string, git.Git) {
-				return lockedGuardFixture(t)
-			},
-			incoming: guardOtherLockID,
-			wantDisk: guardLockedTask,
-		},
-		{
-			name: "remove lock fields from a locked file",
-			fixture: func(t *testing.T) (string, string, git.Git) {
-				return lockedGuardFixture(t)
-			},
-			incoming: guardBaseContent,
-			wantDisk: guardLockedTask,
-		},
-		{
-			name: "set an unknown lock_* field on an unlocked file",
-			fixture: func(t *testing.T) (string, string, git.Git) {
-				return newLockFixture(t)
-			},
-			incoming: "---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_extra: \"x\"\n---\n# Task\n\nbody\n",
-			wantDisk: guardBaseContent,
-		},
+// forgetRemoteHead deletes the clone's origin/<branch> ref so lastKnownRemoteHead
+// fails — the state of a fresh instance before its first fetch.
+func forgetRemoteHead(t ginkgoTestT, clone string) {
+	t.Helper()
+	mustGit(t, clone, "update-ref", "-d", "refs/remotes/origin/main")
+}
+
+// makeDiskUnreadable chmods the task file write-only (0200) so os.ReadFile
+// fails while os.WriteFile still succeeds — the disk copy is unknown, not empty.
+func makeDiskUnreadable(t ginkgoTestT, clone string) string {
+	t.Helper()
+	fullPath := filepath.Join(clone, guardTaskPath)
+	if err := os.Chmod(fullPath, 0o200); err != nil {
+		t.Fatalf("chmod: %v", err)
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			bare, clone, client := test.fixture(t)
-			headBefore := remoteHead(t, bare)
-			err := client.WriteFile(ctx, guardTaskPath, []byte(test.incoming))
-			if !errors.Is(err, git.ErrLockFieldsReadonly) {
-				t.Fatalf("expected ErrLockFieldsReadonly, got %v", err)
-			}
-			if got := string(readGuardTask(t, clone)); got != test.wantDisk {
-				t.Fatalf("disk file changed:\ngot:\n%s\nwant:\n%s", got, test.wantDisk)
-			}
-			if got := remoteHead(t, bare); got != headBefore {
-				t.Fatalf("remote head changed: got %s want %s", got, headBefore)
-			}
+	return fullPath
+}
+
+var _ = Describe("Lock guard", func() {
+	var ctx context.Context
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	Describe("refuses lock-field changes", func() {
+		DescribeTable("refuses and leaves disk and remote unchanged",
+			func(fixture func(ginkgoTestT) (string, string, git.Git), incoming, wantDisk string) {
+				t := GinkgoT()
+				bare, clone, client := fixture(t)
+				headBefore := remoteHead(t, bare)
+				err := client.WriteFile(ctx, guardTaskPath, []byte(incoming))
+				Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+				Expect(string(readGuardTask(t, clone))).To(Equal(wantDisk))
+				Expect(remoteHead(t, bare)).To(Equal(headBefore))
+			},
+			Entry("set lock fields on an unlocked file",
+				func(t ginkgoTestT) (string, string, git.Git) { return newLockFixture(t) },
+				guardLockedTask, guardBaseContent),
+			Entry("change lock_id on a locked file",
+				lockedGuardFixture, guardOtherLockID, guardLockedTask),
+			Entry("remove lock fields from a locked file",
+				lockedGuardFixture, guardBaseContent, guardLockedTask),
+			Entry("set an unknown lock_* field on an unlocked file",
+				func(t ginkgoTestT) (string, string, git.Git) { return newLockFixture(t) },
+				"---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_extra: \"x\"\n---\n# Task\n\nbody\n",
+				guardBaseContent),
+		)
+
+		It("refuses a lock change relative to the remote after take", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			_, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1"))
+			Expect(err).NotTo(HaveOccurred())
+			diskBefore := readGuardTask(t, clone)
+			Expect(string(diskBefore)).NotTo(ContainSubstring("lock_"))
+			err = client.WriteFile(ctx, guardTaskPath, []byte(guardOtherLockID))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(string(diskBefore)))
 		})
-	}
-}
+	})
 
-func TestLockGuardRefusesLockChangeRelativeToRemoteAfterTake(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := newLockFixture(t)
-	if _, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1")); err != nil {
-		t.Fatalf("TakeLock: %v", err)
-	}
-	diskBefore := readGuardTask(t, clone)
-	if strings.Contains(string(diskBefore), "lock_") {
-		t.Fatalf("disk unexpectedly pulled lock fields:\n%s", diskBefore)
-	}
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(guardOtherLockID)); !errors.Is(
-		err,
-		git.ErrLockFieldsReadonly,
-	) {
-		t.Fatalf("expected ErrLockFieldsReadonly, got %v", err)
-	}
-	if got := readGuardTask(t, clone); string(got) != string(diskBefore) {
-		t.Fatalf("disk file changed:\ngot:\n%s\nwant:\n%s", got, diskBefore)
-	}
-}
+	Describe("accepts writes that keep lock fields", func() {
+		It("accepts lock fields equal to disk", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTitle))).To(Succeed())
+			got := string(readGuardTask(t, clone))
+			Expect(got).To(ContainSubstring("lock_id: \"lock-1\""))
+			Expect(got).To(ContainSubstring("body changed"))
+		})
 
-func TestLockGuardAcceptsLockFieldsEqualToDisk(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := lockedGuardFixture(t)
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTitle)); err != nil {
-		t.Fatalf("WriteFile with unchanged disk lock fields: %v", err)
-	}
-	got := string(readGuardTask(t, clone))
-	if !strings.Contains(got, "lock_id: \"lock-1\"") {
-		t.Fatalf("lock fields lost:\n%s", got)
-	}
-	if !strings.Contains(got, "body changed") {
-		t.Fatalf("body change missing:\n%s", got)
-	}
-}
+		It("accepts a non-lock field change keeping disk lock fields", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			incoming := strings.Replace(guardLockedTask, "title: Task One", "title: Changed", 1)
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
+			got := string(readGuardTask(t, clone))
+			Expect(got).To(ContainSubstring("title: Changed"))
+			Expect(got).To(ContainSubstring("lock_id: \"lock-1\""))
+		})
 
-func TestLockGuardAcceptsNonLockFieldChangeKeepingDiskLockFields(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := lockedGuardFixture(t)
-	incoming := strings.Replace(guardLockedTask, "title: Task One", "title: Changed", 1)
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(incoming)); err != nil {
-		t.Fatalf("WriteFile with non-lock change: %v", err)
-	}
-	got := string(readGuardTask(t, clone))
-	if !strings.Contains(got, "title: Changed") {
-		t.Fatalf("title change missing:\n%s", got)
-	}
-	if !strings.Contains(got, "lock_id: \"lock-1\"") {
-		t.Fatalf("lock fields lost:\n%s", got)
-	}
-}
+		It("accepts remote-head lock fields after take", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			_, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(readGuardTask(t, clone))).NotTo(ContainSubstring("lock_"))
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(guardRemoteLocked))).To(Succeed())
+			got := string(readGuardTask(t, clone))
+			Expect(got).To(ContainSubstring("lock_id: \"lock-1\""))
+			Expect(got).To(ContainSubstring("body after write"))
+		})
 
-func TestLockGuardAcceptsRemoteHeadLockFieldsAfterTake(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := newLockFixture(t)
-	if _, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1")); err != nil {
-		t.Fatalf("TakeLock: %v", err)
-	}
-	if disk := readGuardTask(t, clone); strings.Contains(string(disk), "lock_") {
-		t.Fatalf("disk unexpectedly pulled lock fields:\n%s", disk)
-	}
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(guardRemoteLocked)); err != nil {
-		t.Fatalf("WriteFile with remote head lock fields after take: %v", err)
-	}
-	got := string(readGuardTask(t, clone))
-	if !strings.Contains(got, "lock_id: \"lock-1\"") {
-		t.Fatalf("remote lock fields lost after write:\n%s", got)
-	}
-	if !strings.Contains(got, "body after write") {
-		t.Fatalf("body change missing after write:\n%s", got)
-	}
-}
+		It("accepts remote-head cleared lock fields after release", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			_, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(client.Pull(ctx)).To(Succeed())
+			Expect(string(readGuardTask(t, clone))).To(ContainSubstring("lock_"))
+			_, err = client.ReleaseLock(ctx, guardTaskPath, "lock-1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(readGuardTask(t, clone))).To(ContainSubstring("lock_"))
+			incoming := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n---\n# Task\n\nbody after release\n"
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
+			got := string(readGuardTask(t, clone))
+			Expect(got).NotTo(ContainSubstring("lock_"))
+			Expect(got).To(ContainSubstring("body after release"))
+		})
 
-func TestLockGuardAcceptsRemoteHeadClearedLockFieldsAfterRelease(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := newLockFixture(t)
-	if _, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1")); err != nil {
-		t.Fatalf("TakeLock: %v", err)
-	}
-	if err := client.Pull(ctx); err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	if disk := readGuardTask(t, clone); !strings.Contains(string(disk), "lock_") {
-		t.Fatalf("expected disk to carry lock fields after pull:\n%s", disk)
-	}
-	if _, err := client.ReleaseLock(ctx, guardTaskPath, "lock-1"); err != nil {
-		t.Fatalf("ReleaseLock: %v", err)
-	}
-	if disk := readGuardTask(t, clone); !strings.Contains(string(disk), "lock_") {
-		t.Fatalf("expected disk to keep pre-release lock fields:\n%s", disk)
-	}
-	incoming := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n---\n# Task\n\nbody after release\n"
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(incoming)); err != nil {
-		t.Fatalf("WriteFile with remote cleared lock fields after release: %v", err)
-	}
-	got := string(readGuardTask(t, clone))
-	if strings.Contains(got, "lock_") {
-		t.Fatalf("lock fields reappeared after write:\n%s", got)
-	}
-	if !strings.Contains(got, "body after release") {
-		t.Fatalf("body change missing after write:\n%s", got)
-	}
-}
+		It("allows lock field changes when the guard is disabled", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixtureWithFiles(t, nil, git.WithLockEnabled(false))
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask))).To(Succeed())
+			Expect(string(readGuardTask(t, clone))).To(ContainSubstring("lock_id: \"lock-1\""))
+		})
+	})
 
-func TestLockGuardDisabledAllowsLockFieldChange(t *testing.T) {
-	ctx := context.Background()
-	_, clone, client := newLockFixtureWithFiles(
-		t,
-		nil,
-		git.WithLockEnabled(false),
-	)
-	if err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask)); err != nil {
-		t.Fatalf("WriteFile with lock guard disabled: %v", err)
-	}
-	got := string(readGuardTask(t, clone))
-	if !strings.Contains(got, "lock_id: \"lock-1\"") {
-		t.Fatalf("lock fields not written with guard disabled:\n%s", got)
-	}
-}
+	Describe("fails closed when a source is unknown", func() {
+		It("refuses removing lock fields when the remote head is unknown", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			forgetRemoteHead(t, clone)
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			Expect(string(readGuardTask(t, clone))).To(Equal(guardLockedTask))
+		})
+
+		It("refuses removing lock fields when the remote file is absent at the known head", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			// The page exists only on disk; the known remote head predates it.
+			Expect(os.WriteFile(
+				filepath.Join(clone, "25 Tasks", "stale.md"),
+				[]byte(guardLockedTask),
+				0o600,
+			)).To(Succeed())
+			err := client.WriteFile(ctx, "25 Tasks/stale.md", []byte(guardBaseContent))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			got, readErr := os.ReadFile(filepath.Join(clone, "25 Tasks", "stale.md"))
+			Expect(readErr).NotTo(HaveOccurred())
+			Expect(string(got)).To(Equal(guardLockedTask))
+		})
+
+		It("refuses removing lock fields when disk is unreadable and the remote head is unknown", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			makeDiskUnreadable(t, clone)
+			forgetRemoteHead(t, clone)
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+		})
+
+		It("refuses removing lock fields when disk is unreadable and the remote copy carries them", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			makeDiskUnreadable(t, clone)
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+		})
+
+		It("refuses setting lock fields when disk is unreadable and the remote head is unknown", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			makeDiskUnreadable(t, clone)
+			forgetRemoteHead(t, clone)
+			err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask))
+			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+		})
+
+		It("accepts a write equal to the remote copy when disk is unreadable", func() {
+			t := GinkgoT()
+			_, clone, client := lockedGuardFixture(t)
+			makeDiskUnreadable(t, clone)
+			Expect(
+				git.CheckLockFieldsUnchangedForTest(
+					ctx,
+					client,
+					guardTaskPath,
+					[]byte(guardLockedTitle),
+					true,
+				),
+			).To(Succeed())
+		})
+
+		It("accepts a non-lock write on a page without lock fields when the remote head is unknown", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			forgetRemoteHead(t, clone)
+			incoming := strings.Replace(guardBaseContent, "body", "body changed", 1)
+			Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
+			Expect(string(readGuardTask(t, clone))).To(Equal(incoming))
+		})
+
+		It("accepts creating a page without lock fields before any fetch", func() {
+			t := GinkgoT()
+			_, clone, client := newLockFixture(t)
+			forgetRemoteHead(t, clone)
+			Expect(client.WriteFile(ctx, "25 Tasks/new.md", []byte(guardBaseContent))).To(Succeed())
+			got, err := os.ReadFile(filepath.Join(clone, "25 Tasks", "new.md"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(got)).To(Equal(guardBaseContent))
+		})
+	})
+})

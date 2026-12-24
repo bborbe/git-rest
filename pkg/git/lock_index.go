@@ -44,6 +44,7 @@ type lockIndexDeps struct {
 	listFolder   func(ctx context.Context, head, folder string) ([]string, error)
 	changedPaths func(ctx context.Context, from, to string) ([]string, error)
 	headUsable   func(ctx context.Context, oldHead, newHead string) bool
+	now          func() time.Time
 }
 
 // indexedLockParse is the result of parsing one sibling page for the index.
@@ -77,6 +78,7 @@ func (g *git) lockIndexDeps() lockIndexDeps {
 		listFolder:   g.listLiveFolderFiles,
 		changedPaths: g.lockIndexChangedPaths,
 		headUsable:   g.lockIndexHeadUsable,
+		now:          func() time.Time { return time.Time(g.currentDateTimeGetter.Now()) },
 	}
 }
 
@@ -160,7 +162,7 @@ func (idx *lockIndex) fullRead(
 	deps lockIndexDeps,
 	fetchedHead, folder string,
 ) (map[string]LockFields, error) {
-	start := time.Now()
+	start := deps.now()
 	paths, err := deps.listFolder(ctx, fetchedHead, folder)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "lock index list folder")
@@ -177,7 +179,7 @@ func (idx *lockIndex) fullRead(
 	}
 	entry.locks = newLocks
 	entry.head = fetchedHead
-	elapsed := time.Since(start)
+	elapsed := deps.now().Sub(start)
 	slog.InfoContext(
 		ctx,
 		"git-rest: lock index rebuilt",
@@ -337,7 +339,7 @@ func parseLsTreeOIDs(out []byte) map[string]string {
 			continue
 		}
 		fields := bytes.Fields(meta)
-		if len(fields) < 3 {
+		if len(fields) < 3 || string(fields[1]) != "blob" {
 			continue
 		}
 		entries[string(name)] = string(fields[2])
