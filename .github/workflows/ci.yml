@@ -34,3 +34,6 @@ jobs:
 
       - name: Run precommit checks
         run: make precommit
+
+      - name: Lock race harness log
+        run: go test -mod=mod -v -count=1 -timeout 12m ./pkg/git -run 'TestLockRace|TestLockCostMeasurement'
