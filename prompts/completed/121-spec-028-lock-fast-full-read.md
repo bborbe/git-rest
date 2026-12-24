@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [028-lock-commit-path]
+summary: Added a single `git cat-file --batch` full-folder reader (with ls-tree oid resolution to keep 40,496-file reads linear), wired it into the lock index full read with a duration log, updated the test seam and tests (including a 30s guard and batch error coverage), and added a CHANGELOG entry.
+execution_id: 4e3ff782-f253-59bb-8190-b06c9cb8474e-exec-121-spec-028-lock-fast-full-read
+dark-factory-version: dev
 created: "2026-12-24T11:40:00Z"
 queued: "2026-12-24T10:51:09Z"
+started: "2026-12-24T11:26:52Z"
+completed: "2026-12-24T11:45:28Z"
 ---
 
 # Fast full read of the live folder through one git cat-file --batch
