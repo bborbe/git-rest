@@ -632,6 +632,7 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 	if err := g.runCmd(ctx, g.repoPath, "fetch"); err != nil {
 		return errors.Wrap(ctx, err, "fetch before push retry")
 	}
+	g.recordFetchedServedHead(ctx, upstream)
 	mergeOut, mergeErr, rescueErr := g.mergeWithDirtyTreeRescue(ctx, upstream)
 	if rescueErr != nil {
 		return errors.Wrap(ctx, rescueErr, "merge after dirty-tree rescue failed")
