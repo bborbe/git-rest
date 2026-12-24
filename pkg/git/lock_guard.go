@@ -224,7 +224,12 @@ func yamlNodeSignature(node *yaml.Node) any {
 		}
 		return []any{"a", nil}
 	case yaml.ScalarNode:
-		return []any{"s", node.Tag, node.Value}
+		// Compare scalars by value only, never by resolved tag: the tag depends
+		// on quoting (a quoted timestamp is !!str, an unquoted one is
+		// !!timestamp), and another frontmatter writer re-quoting the same value
+		// must not change the signature. The JSON encoding keeps the value
+		// unambiguous, so a changed value still differs.
+		return []any{"s", node.Value}
 	case yaml.SequenceNode:
 		items := make([]any, 0, len(node.Content))
 		for _, item := range node.Content {

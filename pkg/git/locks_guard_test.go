@@ -299,6 +299,30 @@ var _ = Describe("Lock guard", func() {
 			Expect(sig(fm("lock_id: \"x\"\n"))).To(Equal(sig(fm("lock_id: x\n"))))
 		})
 
+		DescribeTable("re-quoted scalars stay equal (another YAML writer may quote differently)",
+			func(a, b string) {
+				Expect(sig(fm(a))).To(Equal(sig(fm(b))))
+			},
+			Entry("quoted vs unquoted RFC3339 timestamp",
+				"lock_valid_until: \"2099-01-01T00:00:00Z\"\n",
+				"lock_valid_until: 2099-01-01T00:00:00Z\n"),
+			Entry("quoted vs unquoted number-like id",
+				"lock_id: \"123\"\n",
+				"lock_id: 123\n"),
+			Entry("quoted vs unquoted boolean-like id",
+				"lock_id: \"true\"\n",
+				"lock_id: true\n"),
+			Entry("quoted vs unquoted null-like id",
+				"lock_id: \"null\"\n",
+				"lock_id: null\n"),
+			Entry("empty string quoted vs plain",
+				"lock_job: \"\"\n",
+				"lock_job:\n"),
+			Entry("single vs double quotes",
+				"lock_id: 'lock-1'\n",
+				"lock_id: \"lock-1\"\n"),
+		)
+
 		It("resolves an alias to the same value as the literal", func() {
 			Expect(sig(fm("v: &v \"lock-1\"\nlock_id: *v\n"))).To(Equal(sig(fm("lock_id: \"lock-1\"\n"))))
 		})
