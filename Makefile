@@ -54,7 +54,11 @@ endif
 BUILD_TIMEOUT ?= 3600
 BUILD_REPO_URL ?= https://github.com/$(IMAGE).git
 BUILD_DOCKERFILE ?= Dockerfile
-BUILD_PUSH_SECRET ?= buildkit-push
+# The push secret is per registry: `buildkit-push` is Docker-Hub-only, while the
+# nuke registry needs `docker` (the reflected cluster secret). Deriving the
+# default from DOCKER_REGISTRY keeps a nuke-registry build from failing 401 at
+# the push after a successful build.
+BUILD_PUSH_SECRET ?= $(if $(filter docker.io,$(DOCKER_REGISTRY)),buildkit-push,docker)
 
 # The commit the cluster clones. Empty on purpose: the cluster arm must be told
 # which commit to build, and the script refuses to run without it.
