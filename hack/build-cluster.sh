@@ -22,7 +22,7 @@ DOCKER_REGISTRY="${DOCKER_REGISTRY:-docker.io}"
 # is the pod's rather than a render's. Pinned by digest so a moved `dev` tag
 # cannot silently change the mint binary between two builds of the same ref.
 GIT_SECRET="${GIT_SECRET:-git-app}"
-MINT_IMAGE="${MINT_IMAGE:-docker.prod.nuke.benjamin-borbe.de:443/scripts-mint-iat@sha256:cdda1554dcc203b408fe4f9a734c07204ee0a0971b3dc062c599c98b63388e81}"
+MINT_IMAGE="${MINT_IMAGE:-docker.prod.nuke.benjamin-borbe.de:443/scripts-mint-iat@sha256:0478f9d8f996d35bd7ac24c2f0c765177ea0121849d676e52207defbf7e046d6}"
 
 die() {
 	echo "build-cluster: $*" >&2
