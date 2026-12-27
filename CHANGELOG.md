@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.51.2
 
 - fix: keep a task's lock fields when an ordinary write races the lock take — the ordinary-write lock guard now treats the remote head as authoritative (a write matching only the stale disk copy is refused with `LOCK_FIELDS_READONLY`), the YAML resolver accepts the flow-sequence `lock_keys` field so a frontmatter conflict resolves instead of declining, and the quarantine fallback restores the page with the remote `lock_*` fields verbatim; a review job no longer loses its `lock_id` seconds after the take and fails `lock_check_lost: lock_id_mismatch` at post time
 
