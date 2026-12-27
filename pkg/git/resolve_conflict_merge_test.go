@@ -1069,6 +1069,13 @@ func TestIsRetryablePushRejection(t *testing.T) {
 			output: " ! [rejected]        main -> main (stale info)\n",
 			want:   false,
 		},
+		{
+			name: "receive-pack ref update race",
+			output: "remote: error: cannot lock ref 'refs/heads/main': is at 44c3934 but expected f5f0052\n" +
+				" ! [remote rejected] main -> main (incorrect old value provided)\n" +
+				"error: failed to push some refs\n",
+			want: true,
+		},
 	}
 	for _, tc := range cases {
 		if got := isRetryablePushRejection(tc.output); got != tc.want {

@@ -87,21 +87,27 @@ func (g *git) guardLockFields(
 }
 
 // checkLockFieldsUnchanged refuses an ordinary write that would set, change or
-// remove a lock_* field relative to both the file on disk and the last fetched
-// remote head's copy. A write is accepted when it is equivalent to a known copy
-// under lockGuardAccepts; a copy whose state cannot be read never matches.
+// remove a lock_* field relative to the last fetched remote head's copy, which
+// is authoritative for locks. The disk copy is consulted only when the remote
+// copy cannot be read: right after a lock take the working tree still holds the
+// pre-lock copy (the lock commit is created with commit-tree and never touches
+// the working tree), so accepting a write that matches the stale disk copy
+// would silently drop the live lock the remote head carries. A copy whose state
+// cannot be read never matches.
 func (g *git) checkLockFieldsUnchanged(
 	ctx context.Context,
 	path string,
 	incoming []byte,
 	fileExists bool,
 ) error {
+	if remoteContent, ok := g.remoteTaskFileContent(ctx, path); ok {
+		if lockGuardAccepts(incoming, remoteContent) {
+			return nil
+		}
+		return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
+	}
 	if diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists); ok &&
 		lockGuardAccepts(incoming, diskContent) {
-		return nil
-	}
-	if remoteContent, ok := g.remoteTaskFileContent(ctx, path); ok &&
-		lockGuardAccepts(incoming, remoteContent) {
 		return nil
 	}
 	return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
