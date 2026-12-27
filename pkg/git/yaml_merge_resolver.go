@@ -681,12 +681,35 @@ func parseScalarEntry(line string) (key string, entry scalarEntry, ok bool) {
 		keyNode.Value == "" || keyNode.Anchor != "" {
 		return "", scalarEntry{}, false
 	}
-	if valueNode.Kind != yaml.ScalarNode || valueNode.Anchor != "" ||
+	if valueNode.Kind != yaml.ScalarNode &&
+		(!strings.HasPrefix(keyNode.Value, "lock_") || !isPlainScalarSequence(valueNode)) {
+		return "", scalarEntry{}, false
+	}
+	if valueNode.Anchor != "" ||
 		valueNode.Style == yaml.LiteralStyle || valueNode.Style == yaml.FoldedStyle {
 		return "", scalarEntry{}, false
 	}
 
 	return keyNode.Value, scalarEntry{line: trimmed, value: valueNode}, true
+}
+
+// isPlainScalarSequence reports whether node is a YAML sequence whose every item
+// is a plain scalar. The lock path writes lock_keys as a flow sequence
+// (`lock_keys: ["task/…", "pr/…"]`); accepting that shape lets a frontmatter
+// conflict region that carries lock fields resolve through the scalar rules
+// instead of declining into quarantine, after which applyRemoteLockFields
+// rewrites the lock fields to the remote side's copy verbatim.
+func isPlainScalarSequence(node *yaml.Node) bool {
+	if node.Kind != yaml.SequenceNode || node.Anchor != "" {
+		return false
+	}
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode || item.Anchor != "" ||
+			item.Style == yaml.LiteralStyle || item.Style == yaml.FoldedStyle {
+			return false
+		}
+	}
+	return true
 }
 
 // scalarKeyEntry pairs a key with its parsed entry on the ours side.

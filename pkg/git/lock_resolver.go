@@ -52,17 +52,44 @@ func newResolverOptions(options ...ResolverOption) resolverOptions {
 //     before (merged is returned unchanged).
 func applyRemoteLockFields(ctx context.Context, repoPath, path, merged string) (string, error) {
 	remote, present, err := remoteConflictSide(ctx, repoPath, path)
-	if err != nil {
+	return applyRemoteLockFieldsFromRead(ctx, merged, remote, present, err)
+}
+
+// applyRemoteLockFieldsFromRead applies applyRemoteLockFieldsFromSide with the
+// result of the stage-3 read, keeping the fail-closed rule for an unreadable
+// remote side: a page that carries a lock key cannot be rewritten when the
+// remote lock state is unknown.
+func applyRemoteLockFieldsFromRead(
+	ctx context.Context,
+	merged, remote string,
+	present bool,
+	readErr error,
+) (string, error) {
+	if readErr != nil {
 		if pageCarriesLockKey(merged) {
 			return "", errors.Wrapf(
 				ctx,
 				ErrConflictResolutionFailed,
 				"read remote conflict side for lock fields: %v",
-				err,
+				readErr,
 			)
 		}
 		return merged, nil
 	}
+	return applyRemoteLockFieldsFromSide(ctx, merged, remote, present)
+}
+
+// applyRemoteLockFieldsFromSide rewrites merged content's lock_* fields to
+// match the remote side's copy verbatim, given the already-read remote side
+// (remote is stage 3's content and present reports whether stage 3 exists). It
+// exists so a caller that must mutate the index before the rewrite (the
+// quarantine path runs `git rm`, which drops the stage entries) can read the
+// remote side first and apply it afterwards.
+func applyRemoteLockFieldsFromSide(
+	ctx context.Context,
+	merged, remote string,
+	present bool,
+) (string, error) {
 	if !present {
 		return removeMergedLockFields(ctx, merged)
 	}

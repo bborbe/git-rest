@@ -564,9 +564,15 @@ const pushMaxAttempts = 5
 
 // isRetryablePushRejection reports whether git push's combined output is a lost
 // push race — the remote moved after our fetch, so the push was rejected as
-// non-fast-forward — rather than a terminal refusal (auth failure, ruleset,
-// network error, missing remote). Pure so the classifier can be table-tested.
+// non-fast-forward or the receive-pack ref update lost the race
+// ("cannot lock ref … but expected …", reported as "incorrect old value
+// provided") — rather than a terminal refusal (auth failure, ruleset, network
+// error, missing remote). Pure so the classifier can be table-tested.
 func isRetryablePushRejection(output string) bool {
+	if strings.Contains(output, "cannot lock ref") &&
+		strings.Contains(output, "but expected") {
+		return true
+	}
 	if !strings.Contains(output, "[rejected]") {
 		return false
 	}
@@ -2319,6 +2325,18 @@ func (g *git) quarantineOne(
 		return false
 	default:
 	}
+	restored, hasRestored, lockErr := g.quarantinedRestoredContent(ctx, path)
+	if lockErr != nil {
+		slog.ErrorContext(
+			ctx,
+			"git-rest: quarantine refused: remote lock fields cannot be preserved",
+			"path",
+			path,
+			"err",
+			lockErr.Error(),
+		)
+		return false
+	}
 	destRel := quarantineDestPath(path, unixSeconds)
 	raw, readErr := os.ReadFile(
 		filepath.Join(g.repoPath, path),
@@ -2403,6 +2421,42 @@ func (g *git) quarantineOne(
 		return false
 	}
 	slog.InfoContext(ctx, "git-rest: restored canonical after quarantine", "path", path)
+	if hasRestored {
+		if wErr := os.WriteFile(
+			filepath.Join(g.repoPath, path),
+			[]byte(restored),
+			0o600,
+		); wErr != nil {
+			g.metrics.IncResolverFailure(quarantineFailureIO)
+			slog.ErrorContext(
+				ctx,
+				"git-rest: write restored lock fields after quarantine failed",
+				"path",
+				path,
+				"err",
+				wErr.Error(),
+			)
+			return false
+		}
+		if addErr := g.runCmd(ctx, g.repoPath, "add", "--", path); addErr != nil {
+			g.metrics.IncResolverFailure(quarantineFailureIO)
+			slog.ErrorContext(
+				ctx,
+				"git-rest: stage restored lock fields after quarantine failed",
+				"path",
+				path,
+				"err",
+				addErr.Error(),
+			)
+			return false
+		}
+		slog.InfoContext(
+			ctx,
+			"git-rest: kept remote lock fields on quarantined path",
+			"path",
+			path,
+		)
+	}
 	g.metrics.IncQuarantinedFiles()
 	g.metrics.IncQuarantineCause(cause)
 	slog.WarnContext(
@@ -2414,6 +2468,49 @@ func (g *git) quarantineOne(
 		destRel,
 	)
 	return true
+}
+
+// quarantinedRestoredContent returns the content the quarantined path is
+// restored to when the lock path is enabled: HEAD's version with the remote
+// (index stage 3) side's lock_* fields kept verbatim. ok is false when the lock
+// path is disabled, HEAD's version cannot be read, or the rewrite changes
+// nothing. A non-nil error fails closed: the remote lock state cannot be
+// established while the restored page carries a lock key, so the quarantine
+// must not commit a page without its lock.
+func (g *git) quarantinedRestoredContent(
+	ctx context.Context,
+	path string,
+) (string, bool, error) {
+	if !g.lockEnabled {
+		return "", false, nil
+	}
+	headContent, headErr := g.showFileAt(ctx, "HEAD", path)
+	if headErr != nil {
+		slog.WarnContext(
+			ctx,
+			"git-rest: quarantine could not read HEAD version for lock restore",
+			"path",
+			path,
+			"err",
+			headErr.Error(),
+		)
+		return "", false, nil
+	}
+	remote, present, readErr := remoteConflictSide(ctx, g.repoPath, path)
+	updated, applyErr := applyRemoteLockFieldsFromRead(
+		ctx,
+		string(headContent),
+		remote,
+		present,
+		readErr,
+	)
+	if applyErr != nil {
+		return "", false, applyErr
+	}
+	if updated == string(headContent) {
+		return "", false, nil
+	}
+	return updated, true, nil
 }
 
 // recoverAbandonedMerge aborts an interrupted merge (.git/MERGE_HEAD present).
