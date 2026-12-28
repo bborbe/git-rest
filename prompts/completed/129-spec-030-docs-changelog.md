@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [030-bug-pull-flush-push-mutex-release]
+summary: Updated docs/locks.md and docs/deployment.md with the pull/flush mutex rule and push lock-wait meaning, and added the Unreleased changelog entry; make precommit exits 0.
+execution_id: a13bbe20-e6ac-574b-b2bf-c9dfdc1fccd0-exec-129-spec-030-docs-changelog
+dark-factory-version: dev
 created: "2026-12-28T14:57:19Z"
 queued: "2026-12-28T15:51:13Z"
+started: "2026-12-28T16:27:33Z"
+completed: "2026-12-28T16:33:17Z"
 branch: dark-factory/bug-pull-flush-push-mutex-release
 task: a13bbe20-e6ac-574b-b2bf-c9dfdc1fccd0
 ---

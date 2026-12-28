@@ -234,7 +234,7 @@ and lock — records four separate series, each labelled `cluster` (from
 
 | Series | Meaning |
 |--------|---------|
-| `git_rest_push_lock_wait_seconds{cluster,branch}` | Time a push waited for the repository mutex before it started |
+| `git_rest_push_lock_wait_seconds{cluster,branch}` | Time a push waited for the repository mutex before it started; for a lock push, the wait for its fetch-and-commit acquisition; for a pull or flush push, the wait for its fetch-and-merge acquisition |
 | `git_rest_push_git_run_seconds{cluster,branch}` | Duration of the `git push` subprocess |
 | `git_rest_push_bytes_sent{cluster,branch}` | Size of the pushed pack in bytes |
 | `git_rest_push_reply_seconds{cluster,branch}` | Time from the request reaching the remote to the ref-update answer |
