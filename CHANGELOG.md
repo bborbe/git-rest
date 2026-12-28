@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.52.1
 
 - fix: release the repository mutex before every pull-path push (local-ahead, merge-and-push and resolved-conflict) and re-acquire it for each push retry's fetch-and-merge so a lock take, lock release, flush or ordinary write acquires the mutex and completes while a pull push is in flight
 - fix: release the repository mutex before the flush push and re-acquire it for each retry's fetch-and-merge so a lock take, lock release, pull or ordinary write acquires the mutex and completes while a flush push is in flight; a write arriving during the flush push stays pending for the next flush
