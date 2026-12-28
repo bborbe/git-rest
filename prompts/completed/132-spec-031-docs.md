@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [031-repack-prune-unreachable]
+summary: Documented --prune-expire/PRUNE_EXPIRE and the scheduled repack prune step in README.md, docs/deployment.md, and CHANGELOG.md; make precommit passed.
+execution_id: 9c17f095-e95c-52b8-a37a-719cfdedfa41-exec-132-spec-031-docs
+dark-factory-version: dev
 created: "2026-12-28T17:45:00Z"
 queued: "2026-12-28T16:59:07Z"
+started: "2026-12-28T17:19:00Z"
+completed: "2026-12-28T17:29:44Z"
 branch: dark-factory/repack-prune-unreachable
 task: 9c17f095-e95c-52b8-a37a-719cfdedfa41
 ---

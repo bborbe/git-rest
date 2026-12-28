@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- feat: prune unreachable loose objects on the scheduled repack tick — `Repack` runs `git prune --expire=<seconds>.seconds.ago` after `git repack -d` (default `--prune-expire` / `PRUNE_EXPIRE` `15m`, validated against `--repack-interval`), logs the prune outcome, and records `operation="prune"` in the git-operation duration histogram and pre-initialised error counter; a prune failure is logged and counted but never fails the repack or stops the loop
+- feat: prune unreachable loose objects older than `--prune-expire` (`PRUNE_EXPIRE`, default `15m`) after each scheduled repack, rendered to git as `<seconds>.seconds.ago` and measured under `operation="prune"`
 
 ## v0.52.0
 
