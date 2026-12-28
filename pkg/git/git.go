@@ -580,9 +580,9 @@ func configureProcessGroup(cmd *exec.Cmd) {
 }
 
 // pushMaxAttempts bounds a push plus its in-attempt retries. The wait between
-// attempts runs under g.mu, so the bound exists to keep the total added sleep
-// small against the flush deadline — at most about 3 s with the exponential
-// backoff and its jitter — rather than to hold the lock indefinitely.
+// attempts no longer runs under g.mu on the pull/flush paths, but the bound is
+// kept because the flush's own deadline must cover the total retry wait — at
+// most about 3 s with the exponential backoff and its jitter.
 const pushMaxAttempts = 5
 
 // isRetryablePushRejection reports whether git push's combined output is a lost
@@ -608,41 +608,95 @@ func isRetryablePushRejection(output string) bool {
 // success behaves exactly like a plain `git push`: no extra commands, no log
 // line, no counter increment.
 //
+// When ctx carries a repository-mutex lease (the pull path), the lease is
+// released before every push attempt and re-acquired after each attempt and
+// each retry's fetch-and-merge, so the push runs without the repository mutex
+// while the caller gets the mutex back when this function returns. Without a
+// lease (ordinary write, delete, recover-pending-writes) the caller holds the
+// mutex across the push and its retries, unchanged.
+//
 // upstream may be empty; it is resolved from @{u} only on the retry path, so a
 // branch without an upstream still surfaces the plain push error unchanged.
 func (g *git) pushWithRetry(ctx context.Context, upstream string) error {
+	lease := repoLockLeaseFromContext(ctx)
 	args := []string{"push"}
 	for attempt := 1; attempt <= pushMaxAttempts; attempt++ {
-		select {
-		case <-ctx.Done():
-			return errors.Wrap(ctx, ctx.Err(), "push retry cancelled")
-		default:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			pushErr := errors.Wrap(ctx, ctxErr, "push retry cancelled")
+			return reacquireAfterPush(
+				ctx, lease, false, "re-acquire repository lock after push", pushErr,
+			)
 		}
+		lease.release()
 		start := g.currentDateTimeGetter.Now()
 		out, err := g.runPushOnce(ctx, args...)
 		g.metrics.ObserveGitOperation("push", time.Since(time.Time(start)).Seconds())
 		if err == nil {
+			// A successful push always hands the mutex back to the caller; the
+			// non-cancelled context prevents a late deadline from stranding the
+			// mutex unheld after the push already landed.
+			if finishErr := reacquireAfterPush(
+				ctx, lease, true, "re-acquire repository lock after push", nil,
+			); finishErr != nil {
+				return finishErr
+			}
 			if attempt > 1 {
 				g.logPushSucceededAfterRetry(ctx, attempt)
 			}
 			return nil
 		}
 		if !isRetryablePushRejection(string(out)) || attempt == pushMaxAttempts {
-			return errors.Wrapf(ctx, err, "git %v: %s", args, out)
+			pushErr := errors.Wrapf(ctx, err, "git %v: %s", args, out)
+			return reacquireAfterPush(
+				ctx, lease, false, "re-acquire repository lock after push", pushErr,
+			)
 		}
 		if retryErr := g.retryPush(ctx, upstream, attempt+1); retryErr != nil {
-			return retryErr
+			return reacquireAfterPush(
+				ctx, lease, false, "re-acquire repository lock after retry", retryErr,
+			)
 		}
 	}
-	return nil
+	return reacquireAfterPush(ctx, lease, false, "re-acquire repository lock after push", nil)
+}
+
+// reacquireAfterPush re-acquires the lease and returns original on success.
+// When ignoreCancel is true the acquire runs with a non-cancelled context so a
+// late deadline cannot strand the mutex unheld after a successful push. When
+// the acquire fails it returns original if the operation's ctx is already done
+// and original is non-nil — a cancelled operation cannot re-acquire the mutex,
+// and the lease stays unheld so the caller's deferred release is a no-op —
+// otherwise it wraps the acquire error.
+func reacquireAfterPush(
+	ctx context.Context,
+	lease *repoLockLease,
+	ignoreCancel bool,
+	action string,
+	original error,
+) error {
+	acquireCtx := ctx
+	if ignoreCancel {
+		acquireCtx = context.WithoutCancel(ctx)
+	}
+	if acquireErr := lease.acquire(acquireCtx); acquireErr != nil {
+		if original != nil && ctx.Err() != nil {
+			return original
+		}
+		return errors.Wrap(ctx, acquireErr, action)
+	}
+	return original
 }
 
 // retryPush performs the work between two push attempts: backoff, upstream
-// resolution (only when the caller did not know it), fetch and merge. A merge
-// failure aborts the half-finished merge so the repository is left clean and the
-// error surfaces; the caller retains its commit (or the merge commit, when this
-// merge succeeded and the following push failed), and the next pull's
-// diverged-history path is where that conflict reaches the conflict machinery.
+// resolution (only when the caller did not know it), fetch and merge. When ctx
+// carries a repository-mutex lease the lease is re-acquired for the
+// fetch-and-merge and released before returning, so the retried push runs
+// without the mutex; without a lease the caller holds the mutex across the
+// fetch-and-merge. A merge failure aborts the half-finished merge so the
+// repository is left clean and the error surfaces; the caller retains its
+// commit (or the merge commit, when this merge succeeded and the following push
+// failed), and the next pull's diverged-history path is where that conflict
+// reaches the conflict machinery.
 func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) error {
 	slog.InfoContext(ctx, "git-rest: push retry", "attempt", nextAttempt, "max", pushMaxAttempts)
 	if err := sleepPushBackoff(ctx, nextAttempt); err != nil {
@@ -657,6 +711,17 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 			return errors.Wrap(ctx, err, "resolve upstream for push retry")
 		}
 		upstream = strings.TrimSpace(string(out))
+	}
+	lease := repoLockLeaseFromContext(ctx)
+	if err := lease.acquire(ctx); err != nil {
+		return errors.Wrap(ctx, err, "push retry repository lock")
+	}
+	defer lease.release()
+	// Commit any pending write staged while the push was in flight before the
+	// merge: a staged pending write makes the merge refuse and would be wiped by
+	// the rescue reset, losing an acknowledged write.
+	if err := g.commitPendingLocked(ctx); err != nil {
+		return errors.Wrap(ctx, err, "commit pending writes before push retry")
 	}
 	if err := g.runCmd(ctx, g.repoPath, "fetch"); err != nil {
 		return errors.Wrap(ctx, err, "fetch before push retry")
@@ -1256,14 +1321,71 @@ func (g *git) lockPriorityWithContextContended(ctx context.Context) (bool, error
 	return contended, nil
 }
 
+// repoLockLeaseKey is the context key under which an operation carries its
+// repository-mutex lease to the push helpers.
+type repoLockLeaseKey struct{}
+
+// repoLockLease guards the repository mutex for one operation that releases it
+// before a push and re-acquires it for local work. held records whether the
+// lease currently owns the mutex, so a release is issued only while held and a
+// failed re-acquire leaves the lease unheld instead of unlocking an unheld
+// mutex. A lease belongs to one operation and is not safe for concurrent use.
+type repoLockLease struct {
+	g    *git
+	held bool
+}
+
+// newRepoLockLease wraps a repository mutex the caller already holds.
+func newRepoLockLease(g *git) *repoLockLease {
+	return &repoLockLease{g: g, held: true}
+}
+
+// release unlocks the repository mutex when the lease holds it and marks the
+// lease unheld. A nil or already-released lease is a no-op.
+func (l *repoLockLease) release() {
+	if l == nil || !l.held {
+		return
+	}
+	l.g.mu.Unlock()
+	l.held = false
+}
+
+// acquire re-acquires the repository mutex for the lease, honouring ctx, and
+// marks the lease held on success. A failed acquire leaves the lease unheld.
+// A nil or already-held lease is a no-op.
+func (l *repoLockLease) acquire(ctx context.Context) error {
+	if l == nil || l.held {
+		return nil
+	}
+	if err := l.g.lockWithContext(ctx); err != nil {
+		return err
+	}
+	l.held = true
+	return nil
+}
+
+// withRepoLockLease attaches lease to ctx so the push helpers can release the
+// repository mutex before a push and re-acquire it afterwards.
+func withRepoLockLease(ctx context.Context, lease *repoLockLease) context.Context {
+	return context.WithValue(ctx, repoLockLeaseKey{}, lease)
+}
+
+// repoLockLeaseFromContext returns the repository-mutex lease attached to ctx,
+// or nil when the operation keeps the mutex held across its pushes.
+func repoLockLeaseFromContext(ctx context.Context) *repoLockLease {
+	lease, _ := ctx.Value(repoLockLeaseKey{}).(*repoLockLease)
+	return lease
+}
+
 // FlushPending commits and pushes the pending write set.
 func (g *git) FlushPending(ctx context.Context) error {
 	ctx, _ = withPushTiming(ctx)
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
-	defer g.mu.Unlock()
-	return g.flushPendingLocked(ctx)
+	lease := newRepoLockLease(g)
+	defer lease.release()
+	return g.flushPendingLocked(withRepoLockLease(ctx, lease))
 }
 
 // FlushPendingIfDue flushes when the trailing delay or max-delay has elapsed.
@@ -1272,7 +1394,8 @@ func (g *git) FlushPendingIfDue(ctx context.Context) error {
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
-	defer g.mu.Unlock()
+	lease := newRepoLockLease(g)
+	defer lease.release()
 	if len(g.pending) == 0 {
 		return nil
 	}
@@ -1283,7 +1406,7 @@ func (g *git) FlushPendingIfDue(ctx context.Context) error {
 	if !trailingDue && !maxDue {
 		return nil
 	}
-	return g.flushPendingLocked(ctx)
+	return g.flushPendingLocked(withRepoLockLease(ctx, lease))
 }
 
 // pendingBoundsLocked returns the oldest firstSeen and the most recent
@@ -1300,10 +1423,117 @@ func (g *git) pendingBoundsLocked() (oldest, latest time.Time) {
 	return oldest, latest
 }
 
-// flushPendingLocked commits and pushes the pending write set. A push failure
-// or a flush cut at its own deadline leaves the commit at HEAD, clears the
-// pending set, and returns the push error. The caller holds g.mu.
+// clearFlushedPendingLocked removes the pending entries the flush committed,
+// leaving any entry created or updated while the push was in flight for the
+// next flush. An entry is cleared only when it is unchanged since snapshot (the
+// same created flag and firstSeen/lastModified instants). The caller holds the
+// repository mutex.
+func (g *git) clearFlushedPendingLocked(snapshot map[string]pendingWrite) {
+	for path, entry := range snapshot {
+		current, ok := g.pending[path]
+		if !ok {
+			continue
+		}
+		if current.created == entry.created &&
+			current.firstSeen.Equal(entry.firstSeen) &&
+			current.lastModified.Equal(entry.lastModified) {
+			delete(g.pending, path)
+		}
+	}
+	g.metrics.SetWritePending(len(g.pending))
+}
+
+// hasStagedChanges reports whether the index holds staged changes relative to
+// HEAD. It decides from git's exit code (`git diff --cached --quiet`: 0 = no
+// staged changes, 1 = staged changes) rather than from git's message text,
+// which differs with the tree state ("nothing to commit", "nothing added to
+// commit but untracked files present", "no changes added to commit").
+func (g *git) hasStagedChanges(ctx context.Context) (bool, error) {
+	// #nosec G204 -- binary is hardcoded to "git"; args are internal subcommands, not user input
+	cmd := exec.CommandContext(ctx, "git", "diff", "--cached", "--quiet")
+	cmd.Dir = g.repoPath
+	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
+	cmd.Env = g.childEnv()
+	err := cmd.Run()
+	if err == nil {
+		return false, nil
+	}
+	var exitErr *exec.ExitError
+	if stderrors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return true, nil
+	}
+	return false, errors.Wrap(ctx, err, "git diff --cached --quiet")
+}
+
+// commitStagedPending commits the staged pending write set with message when
+// the index differs from HEAD and reports whether a commit was made. A pending
+// path written A -> B -> A leaves the index equal to HEAD while the entry is
+// still pending, so the "nothing staged" case is normal and is not an error.
+// The caller holds the repository mutex.
+func (g *git) commitStagedPending(ctx context.Context, message string) (bool, error) {
+	staged, err := g.hasStagedChanges(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !staged {
+		return false, nil
+	}
+	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
+	if err != nil {
+		return false, errors.Wrapf(
+			ctx,
+			err,
+			"git commit: %s",
+			strings.TrimSpace(string(commitOut)),
+		)
+	}
+	return true, nil
+}
+
+// commitPendingLocked commits the pending write set without pushing and clears
+// the entries it committed, so a merge that follows starts from a clean working
+// tree: a staged pending write would make the merge refuse and send the tree to
+// the dirty-tree rescue, whose reset would wipe the acknowledged write. Entries
+// created or updated since the snapshot stay pending. The caller holds the
+// repository mutex.
+func (g *git) commitPendingLocked(ctx context.Context) error {
+	if len(g.pending) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(g.pending))
+	snapshot := make(map[string]pendingWrite, len(g.pending))
+	for path, entry := range g.pending {
+		paths = append(paths, path)
+		snapshot[path] = entry
+	}
+	sort.Strings(paths)
+	message := g.flushCommitMessageLocked(paths)
+	committed, err := g.commitStagedPending(ctx, message)
+	if err != nil {
+		return errors.Wrap(ctx, err, "commit pending writes")
+	}
+	g.clearFlushedPendingLocked(snapshot)
+	if committed {
+		slog.InfoContext(
+			ctx,
+			"git-rest: committed pending writes",
+			"paths", len(paths),
+		)
+	}
+	return nil
+}
+
+// flushPendingLocked commits and pushes the pending write set. The repository
+// mutex is held only for reading the pending snapshot, building the commit
+// message and running git commit; the push runs without it, the retry's
+// fetch-and-merge re-acquires it and releases it again before the retried push,
+// and the mutex is re-acquired before the flush records its outcome. A push
+// failure or a flush cut at its own deadline leaves the commit at HEAD, clears
+// the pending entries it committed, and returns the push error. The caller
+// holds g.mu and passes its lease in ctx.
 func (g *git) flushPendingLocked(ctx context.Context) error {
+	lease := repoLockLeaseFromContext(ctx)
 	if len(g.pending) == 0 {
 		return nil
 	}
@@ -1312,30 +1542,39 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 	}
 
 	paths := make([]string, 0, len(g.pending))
-	for path := range g.pending {
+	snapshot := make(map[string]pendingWrite, len(g.pending))
+	for path, entry := range g.pending {
 		paths = append(paths, path)
+		snapshot[path] = entry
 	}
 	sort.Strings(paths)
 	message := g.flushCommitMessageLocked(paths)
 
-	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
-	if err != nil && !strings.Contains(string(commitOut), "nothing to commit") {
+	if _, err := g.commitStagedPending(ctx, message); err != nil {
 		g.metrics.IncWriteFlush("error")
-		return errors.Wrapf(ctx, err, "git commit: %s", strings.TrimSpace(string(commitOut)))
+		return errors.Wrap(ctx, err, "git commit")
 	}
 
 	pushOutcome := "skipped"
 	if g.hasRemote(ctx) {
 		if pushErr := g.pushWithRetry(ctx, ""); pushErr != nil {
-			g.retainCommitAfterFailedPushLocked(ctx, paths, pushErr)
+			// pushWithRetry re-acquires with the caller's ctx, which may be done
+			// when the flush was cut at its deadline; a non-cancelled re-acquire
+			// guarantees the retained commit and the pending clear run under the
+			// repository mutex. The lease stays unheld if the acquire fails and
+			// the guarded release is then a no-op.
+			if acquireErr := lease.acquire(context.WithoutCancel(ctx)); acquireErr != nil {
+				g.metrics.IncWriteFlush("error")
+				return errors.Wrap(ctx, pushErr, "git push")
+			}
+			g.retainCommitAfterFailedPushLocked(ctx, paths, snapshot, pushErr)
 			g.metrics.IncWriteFlush("error")
 			return errors.Wrap(ctx, pushErr, "git push")
 		}
 		pushOutcome = "ok"
 	}
 
-	g.pending = make(map[string]pendingWrite)
-	g.metrics.SetWritePending(0)
+	g.clearFlushedPendingLocked(snapshot)
 	g.metrics.IncWriteFlush("ok")
 	slog.InfoContext(
 		ctx,
@@ -1347,21 +1586,22 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 }
 
 // retainCommitAfterFailedPushLocked keeps the commit a failed flush push left at
-// HEAD and clears the pending set, so a delivery failure never unmakes the
-// write: the commit stays in local history for the next pull to push or merge.
-// The HEAD read runs without cancellation because a flush cut by its own
-// deadline still holds a committed HEAD, and rev-parse is a fast local
-// operation.
+// HEAD and clears the pending entries it committed, so a delivery failure never
+// unmakes the write: the commit stays in local history for the next pull to push
+// or merge, and a write that arrived during the push stays pending. The HEAD read
+// runs without cancellation because a flush cut by its own deadline still holds a
+// committed HEAD, and rev-parse is a fast local operation. The caller holds the
+// repository mutex.
 func (g *git) retainCommitAfterFailedPushLocked(
 	ctx context.Context,
 	paths []string,
+	snapshot map[string]pendingWrite,
 	pushErr error,
 ) {
 	headOut, headErr := g.runCmdOutput(
 		context.WithoutCancel(ctx), g.repoPath, "rev-parse", "HEAD",
 	)
-	g.pending = make(map[string]pendingWrite)
-	g.metrics.SetWritePending(0)
+	g.clearFlushedPendingLocked(snapshot)
 	if headErr != nil {
 		slog.WarnContext(
 			ctx,
@@ -1475,11 +1715,14 @@ func (g *git) DeleteFile(ctx context.Context, path string) error {
 		g.metrics.IncGitOperationError("delete_file")
 		return errors.Wrap(ctx, err, "delete file lock")
 	}
-	defer g.mu.Unlock()
+	lease := newRepoLockLease(g)
+	defer lease.release()
 
 	// Flush pending writes first: a delete that jumped the queue would leave the
-	// path re-created by the later flush.
-	if err := g.flushPendingLocked(ctx); err != nil {
+	// path re-created by the later flush. The flush releases the repository mutex
+	// before its own push and re-acquires it before returning; this delete's own
+	// push keeps the mutex held across the push and its retries.
+	if err := g.flushPendingLocked(withRepoLockLease(ctx, lease)); err != nil {
 		g.metrics.IncGitOperationError("delete_file")
 		return errors.Wrap(ctx, err, "flush pending writes before delete")
 	}
@@ -2905,9 +3148,11 @@ func (g *git) flushTimeoutOrDefault() libtime.Duration {
 // beginBackgroundFlush starts the pre-pull flush of the pending write set on a
 // context detached from the caller's deadline and bounded by flushTimeout,
 // unless a flush is already in flight; it returns a channel that is closed once
-// the in-flight flush has finished. The flush holds g.mu for its whole run, so
-// no other git operation overlaps it. A flush that is cut by its own deadline
-// logs git-rest: flush deadline exceeded.
+// the in-flight flush has finished. The flush holds g.mu only for its local
+// work (reading the pending set, building the message and running git commit)
+// and releases it before the push, so a lock take or release, a pull or an
+// ordinary write acquires it and completes while the flush push is in flight. A
+// flush that is cut by its own deadline logs git-rest: flush deadline exceeded.
 func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 	g.flushMu.Lock()
 	defer g.flushMu.Unlock()
@@ -2931,7 +3176,8 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 			slog.WarnContext(ctx, "git-rest: flush lock wait cancelled", "error", err)
 			return nil
 		}
-		defer g.mu.Unlock()
+		lease := newRepoLockLease(g)
+		defer lease.release()
 		if len(g.pending) > 0 {
 			slog.InfoContext(
 				ctx,
@@ -2940,7 +3186,7 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 				"paths", len(g.pending),
 			)
 		}
-		if err := g.flushPendingLocked(flushCtx); err != nil {
+		if err := g.flushPendingLocked(withRepoLockLease(flushCtx, lease)); err != nil {
 			if errors.Is(flushCtx.Err(), context.DeadlineExceeded) {
 				slog.WarnContext(
 					ctx,
@@ -2993,11 +3239,13 @@ func (g *git) Pull(ctx context.Context) error {
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "pull lock")
 	}
-	defer g.mu.Unlock()
+	lease := newRepoLockLease(g)
+	defer lease.release()
+	ctx = withRepoLockLease(ctx, lease)
 	// Refresh the backlog gauge once per pull cycle, after the merge attempt has
-	// resolved. Registering this defer after the unlock defer keeps the walk under
-	// the mutex and runs it on every exit path, so a no-op pull still counts a
-	// deleted quarantine file down.
+	// resolved. Registering this defer after the lease release defer keeps the
+	// walk under the mutex when the lease is held and runs it on every exit path,
+	// so a no-op pull still counts a deleted quarantine file down.
 	defer g.refreshQuarantinedBacklog(ctx)
 
 	pullStart := time.Now()
@@ -3049,6 +3297,14 @@ func (g *git) Pull(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "no upstream configured")
 	}
 	upstream := strings.TrimSpace(string(upstreamOut))
+
+	// Commit any pending write staged while the pre-pull flush was pushing, so
+	// the sync's merges start from a clean tree instead of rescuing and resetting
+	// an acknowledged write away.
+	if err := g.commitPendingLocked(ctx); err != nil {
+		g.metrics.IncGitOperationError("pull")
+		return err
+	}
 
 	return g.syncWithUpstream(ctx, upstream)
 }
@@ -3217,12 +3473,13 @@ func (g *git) rescueDirtyTree(ctx context.Context, upstream, resetRef string) er
 	}
 
 	remote := strings.SplitN(upstream, "/", 2)[0]
-	// The rescue push runs inside Pull/retryPush while g.mu is held under the
-	// caller's timing context, so it inherits the caller's lock wait: the rescue
-	// push is part of the same lock wait and no separate timing is attached.
-	// The push metric's branch label resolves the served branch via
-	// servedBranch(ctx); the rescued ref is rescue/<ts>, not the served branch,
-	// but the served branch names the repository the rescue push ran against.
+	// The rescue push runs with the repository mutex held: a write that got the
+	// mutex during the push would be staged and acknowledged and then wiped by
+	// the reset --hard and clean -fd below. Rescues are rare, so the short push
+	// under the mutex is the cheaper guarantee. The push metric's branch label
+	// resolves the served branch via servedBranch(ctx); the rescued ref is
+	// rescue/<ts>, not the served branch, but the served branch names the
+	// repository the rescue push ran against.
 	out, pushErr := g.runPushOnce(
 		ctx,
 		"push",
