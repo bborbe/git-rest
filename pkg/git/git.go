@@ -2756,6 +2756,7 @@ func (g *git) quarantinedRestoredContent(
 		remote,
 		present,
 		readErr,
+		pageCarriesLockKey(string(headContent)),
 	)
 	if applyErr != nil {
 		return "", false, applyErr

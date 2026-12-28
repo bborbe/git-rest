@@ -6,6 +6,7 @@ package git_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,5 +285,140 @@ func TestLockReleaseWithDeletedNonLockKeyStillDeclines(t *testing.T) {
 	tree := mustGit(t, bare, "ls-tree", "-r", "--name-only", "refs/heads/main")
 	if !strings.Contains(tree, "_conflicts/") {
 		t.Fatalf("deleted non-lock key was resurrected instead of declining:\n%s", tree)
+	}
+}
+
+// setupConflictedMergeRepo leaves dir in a real conflicted merge: main carries
+// ours, branch theirs carries theirs, both diverged from base.
+func setupConflictedMergeRepo(
+	t *testing.T, base, ours, theirs, relPath string,
+) string {
+	t.Helper()
+	dir := t.TempDir()
+	mustGit(t, dir, "init", "-q", "-b", "main")
+	mustGit(t, dir, "config", "user.email", "test@example.com")
+	mustGit(t, dir, "config", "user.name", "Test")
+	abs := filepath.Join(dir, relPath)
+	if err := os.MkdirAll(filepath.Dir(abs), 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", relPath, err)
+		}
+	}
+	write(base)
+	mustGit(t, dir, "add", "--", relPath)
+	mustGit(t, dir, "commit", "-q", "-m", "base")
+	mustGit(t, dir, "checkout", "-q", "-b", "theirs")
+	write(theirs)
+	mustGit(t, dir, "add", "--", relPath)
+	mustGit(t, dir, "commit", "-q", "-m", "theirs")
+	mustGit(t, dir, "checkout", "-q", "main")
+	write(ours)
+	mustGit(t, dir, "add", "--", relPath)
+	mustGit(t, dir, "commit", "-q", "-m", "ours")
+	cmd := exec.Command("git", "merge", "--no-edit", "theirs")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("expected a merge conflict, merge succeeded: %s", out)
+	}
+	return dir
+}
+
+// deleteStage3Blob removes the stage-3 (remote) blob object so the resolver's
+// remote read fails.
+func deleteStage3Blob(t *testing.T, dir, relPath string) {
+	t.Helper()
+	out := mustGit(t, dir, "ls-files", "--stage", "--", relPath)
+	sha := ""
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[2] == "3" {
+			sha = fields[1]
+		}
+	}
+	if sha == "" {
+		t.Fatalf("no stage 3 entry for %s:\n%s", relPath, out)
+	}
+	objPath := filepath.Join(dir, ".git", "objects", sha[:2], sha[2:])
+	if err := os.Remove(objPath); err != nil {
+		t.Fatalf("remove stage-3 blob %s: %v", sha, err)
+	}
+}
+
+// TestLockConflictUnreadableRemoteFailsClosed proves the fail-closed rule holds
+// after the scalar resolver strips the lock entries from the region: with the
+// remote read failing and the conflict carrying lock fields, Resolve returns
+// ErrConflictResolutionFailed and leaves the file untouched.
+func TestLockConflictUnreadableRemoteFailsClosed(t *testing.T) {
+	const taskRel = "tasks/Release bborbe-attention-controller 9d893ca.md"
+	base := "---\ntitle: Release\nstatus: in_progress\n" +
+		"lock_cluster: \"nukeprod\"\n" +
+		"lock_id: \"c19c3cdf-7775-45c6-a19f-85d71f3083f7\"\n" +
+		"lock_valid_until: \"2026-12-28T13:55:37Z\"\n" +
+		"lock_keys: [\"task/bb8b8f67-d35d-5021-a3a5-6c3b9b5b5009\"]\n" +
+		"last_result_status: done\n---\n# Release\n"
+	theirs := "---\ntitle: Release\nstatus: in_progress\n" +
+		"last_result_status: done\n---\n# Release\n"
+	ours := "---\ntitle: Release\nstatus: in_progress\n" +
+		"lock_cluster: \"nukeprod\"\n" +
+		"lock_id: \"c19c3cdf-7775-45c6-a19f-85d71f3083f7\"\n" +
+		"lock_valid_until: \"2026-12-28T13:55:37Z\"\n" +
+		"lock_keys: [\"task/bb8b8f67-d35d-5021-a3a5-6c3b9b5b5009\"]\n" +
+		"last_result_status: needs_input\n---\n# Release\n"
+
+	dir := setupConflictedMergeRepo(t, base, ours, theirs, taskRel)
+	deleteStage3Blob(t, dir, taskRel)
+	before, err := os.ReadFile(filepath.Join(dir, taskRel))
+	if err != nil {
+		t.Fatalf("read conflicted file: %v", err)
+	}
+	resolver := git.NewYAMLMergeResolver(
+		dir,
+		&mocks.FakeMetrics{},
+		git.WithRemoteLockFields(true),
+	)
+	resolveErr := resolver.Resolve(context.Background(), []string{taskRel})
+	if !errors.Is(resolveErr, git.ErrConflictResolutionFailed) {
+		t.Fatalf("Resolve with unreadable remote and lock conflict: got %v, want ErrConflictResolutionFailed", resolveErr)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, taskRel))
+	if err != nil {
+		t.Fatalf("re-read conflicted file: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("file changed after failed resolve:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// TestLockFreeConflictUnreadableRemoteBehavesAsBefore proves a conflict with no
+// lock field keeps the old behaviour when the remote read fails: the merged
+// page is returned unchanged and Resolve succeeds.
+func TestLockFreeConflictUnreadableRemoteBehavesAsBefore(t *testing.T) {
+	const taskRel = "tasks/PR Review github - bborbe-trading - 9 - e0881b45 - fix.md"
+	base := "---\ntitle: PR Review\nlast_result_status: running\n---\n# PR Review\n"
+	theirs := "---\ntitle: PR Review\nlast_result_status: done\n---\n# PR Review\n"
+	ours := "---\ntitle: PR Review\nlast_result_status: needs_input\n---\n# PR Review\n"
+
+	dir := setupConflictedMergeRepo(t, base, ours, theirs, taskRel)
+	deleteStage3Blob(t, dir, taskRel)
+	resolver := git.NewYAMLMergeResolver(
+		dir,
+		&mocks.FakeMetrics{},
+		git.WithRemoteLockFields(true),
+	)
+	if err := resolver.Resolve(context.Background(), []string{taskRel}); err != nil {
+		t.Fatalf("Resolve lock-free conflict with unreadable remote: %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, taskRel))
+	if err != nil {
+		t.Fatalf("read resolved file: %v", err)
+	}
+	if strings.Contains(string(after), "<<<<<<<") {
+		t.Fatalf("resolved file still carries conflict markers:\n%s", after)
+	}
+	if !strings.Contains(string(after), "last_result_status: needs_input") {
+		t.Fatalf("resolved file lost the newer field:\n%s", after)
 	}
 }

@@ -69,16 +69,19 @@ type yamlMergeResolver struct {
 
 // finalContent applies the post-processing shared by both write paths: it
 // normalizes the documented phase alias and, when the lock path is enabled,
-// rewrites the lock_* fields to the remote side's copy verbatim. It returns an
-// error when the remote lock state cannot be established and a lock field is
-// present on either side.
+// rewrites the lock_* fields to the remote side's copy verbatim. lockConflict
+// reports that the raw conflict carried a lock field on either side, which the
+// scalar resolver may have stripped from content; it keeps the fail-closed
+// rule for an unreadable remote side. It returns an error when the remote lock
+// state cannot be established and a lock field is present on either side.
 func (r *yamlMergeResolver) finalContent(
 	ctx context.Context,
 	path, content string,
+	lockConflict bool,
 ) (string, error) {
 	normalized := string(normalizeTaskPhase(path, []byte(content)))
 	if r.remoteLockFields {
-		return applyRemoteLockFields(ctx, r.repoPath, path, normalized)
+		return applyRemoteLockFields(ctx, r.repoPath, path, normalized, lockConflict)
 	}
 	return normalized, nil
 }
@@ -149,7 +152,12 @@ func (r *yamlMergeResolver) resolveOne(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	final, err := r.finalContent(ctx, path, spliceConflictRegions(lines, regions, replacements))
+	final, err := r.finalContent(
+		ctx,
+		path,
+		spliceConflictRegions(lines, regions, replacements),
+		conflictCarriesLockKey(string(raw), regions),
+	)
 	if err != nil {
 		return err
 	}
@@ -804,6 +812,36 @@ func withoutLockEntries(entries []scalarKeyEntry, hadLock bool) ([]scalarKeyEntr
 	return kept, hadLock
 }
 
+// conflictCarriesLockKey reports whether the raw conflicted content or any
+// conflict region carries one of the five lock fields. The scalar resolver
+// strips lock entries from a region before the merged page is built, so the
+// merged page alone no longer shows the lock; this fact keeps
+// applyRemoteLockFields failing closed when the remote lock state is unknown.
+func conflictCarriesLockKey(raw string, regions []conflictRegion) bool {
+	if pageCarriesLockKey(raw) {
+		return true
+	}
+	for _, region := range regions {
+		for _, line := range region.oursLines {
+			if lockLineKey(line) {
+				return true
+			}
+		}
+		for _, line := range region.theirsLines {
+			if lockLineKey(line) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lockLineKey reports whether line is a top-level lock field line.
+func lockLineKey(line string) bool {
+	key, ok := topLevelKey(line)
+	return ok && isKnownLockFieldKey(key)
+}
+
 func parseScalarOurs(lines []string) ([]scalarKeyEntry, bool) {
 	ours := make([]scalarKeyEntry, 0, len(lines))
 	seen := make(map[string]struct{}, len(lines))
@@ -1226,6 +1264,7 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 		ctx,
 		path,
 		spliceConflictRegions(lines, conflictRegions, replacements),
+		conflictCarriesLockKey(raw, conflictRegions),
 	)
 	if err != nil {
 		return true, err

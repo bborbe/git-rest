@@ -38,35 +38,44 @@ func newResolverOptions(options ...ResolverOption) resolverOptions {
 
 // applyRemoteLockFields rewrites merged content's lock_* fields to match the
 // remote (theirs, index stage 3) side's copy of path verbatim. The rest of the
-// merged content is left byte-identical.
+// merged content is left byte-identical. lockConflict reports that the conflict
+// being merged carried a lock field on either side — needed because the scalar
+// resolver strips lock entries before building merged, so merged alone no
+// longer shows the lock.
 //
 // It fails closed with ErrConflictResolutionFailed whenever the remote lock
 // state cannot be established and a lock field is present on either side:
 //   - Stage 3 absent (the remote deleted the page): no remote lock; lock fields
 //     are removed from the merged page.
 //   - Remote page does not parse: the lenient reader decides. When it shows no
-//     lock line and the merged page carries none, merged is kept unchanged;
-//     otherwise ErrConflictResolutionFailed.
+//     lock line and neither the merged page nor the conflict carries one, merged
+//     is kept unchanged; otherwise ErrConflictResolutionFailed.
 //   - Any other read or apply error: ErrConflictResolutionFailed when a lock
 //     field is present on either side; a page without lock fields behaves as
 //     before (merged is returned unchanged).
-func applyRemoteLockFields(ctx context.Context, repoPath, path, merged string) (string, error) {
+func applyRemoteLockFields(
+	ctx context.Context,
+	repoPath, path, merged string,
+	lockConflict bool,
+) (string, error) {
 	remote, present, err := remoteConflictSide(ctx, repoPath, path)
-	return applyRemoteLockFieldsFromRead(ctx, merged, remote, present, err)
+	return applyRemoteLockFieldsFromRead(ctx, merged, remote, present, err, lockConflict)
 }
 
 // applyRemoteLockFieldsFromRead applies applyRemoteLockFieldsFromSide with the
 // result of the stage-3 read, keeping the fail-closed rule for an unreadable
-// remote side: a page that carries a lock key cannot be rewritten when the
-// remote lock state is unknown.
+// remote side: a page that carries a lock key — in merged or in the conflict
+// the merged page was built from — cannot be rewritten when the remote lock
+// state is unknown.
 func applyRemoteLockFieldsFromRead(
 	ctx context.Context,
 	merged, remote string,
 	present bool,
 	readErr error,
+	lockConflict bool,
 ) (string, error) {
 	if readErr != nil {
-		if pageCarriesLockKey(merged) {
+		if lockConflict || pageCarriesLockKey(merged) {
 			return "", errors.Wrapf(
 				ctx,
 				ErrConflictResolutionFailed,
@@ -76,7 +85,7 @@ func applyRemoteLockFieldsFromRead(
 		}
 		return merged, nil
 	}
-	return applyRemoteLockFieldsFromSide(ctx, merged, remote, present)
+	return applyRemoteLockFieldsFromSide(ctx, merged, remote, present, lockConflict)
 }
 
 // applyRemoteLockFieldsFromSide rewrites merged content's lock_* fields to
@@ -89,6 +98,7 @@ func applyRemoteLockFieldsFromSide(
 	ctx context.Context,
 	merged, remote string,
 	present bool,
+	lockConflict bool,
 ) (string, error) {
 	if !present {
 		return removeMergedLockFields(ctx, merged)
@@ -99,7 +109,7 @@ func applyRemoteLockFieldsFromSide(
 		remoteShowsLock := hasLockID ||
 			remoteCarriesLockFields(lenient) ||
 			pageCarriesLockKey(remote)
-		if remoteShowsLock || pageCarriesLockKey(merged) {
+		if remoteShowsLock || lockConflict || pageCarriesLockKey(merged) {
 			return "", errors.Wrapf(
 				ctx,
 				ErrConflictResolutionFailed,

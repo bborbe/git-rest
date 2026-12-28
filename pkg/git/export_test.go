@@ -273,7 +273,7 @@ func ApplyRemoteLockFieldsForTest(
 	ctx context.Context,
 	repoPath, path, merged string,
 ) (string, error) {
-	return applyRemoteLockFields(ctx, repoPath, path, merged)
+	return applyRemoteLockFields(ctx, repoPath, path, merged, pageCarriesLockKey(merged))
 }
 
 // LockGuardLenientFieldsForTest returns the five lock fields
