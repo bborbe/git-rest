@@ -120,15 +120,25 @@ func assertDecodedLockKeysCompatible(t *testing.T, incoming, before string) {
 	inRaw := git.LockGuardRawLockKeysForTest([]byte(incoming))
 	beforeRaw := git.LockGuardRawLockKeysForTest([]byte(before))
 	if !reflect.DeepEqual(inRaw, beforeRaw) {
-		t.Fatalf("accepted with one unparsed side but raw lock keys differ %v vs %v:\nincoming=%q\nbefore=%q",
-			inRaw, beforeRaw, incoming, before)
+		t.Fatalf(
+			"accepted with one unparsed side but raw lock keys differ %v vs %v:\nincoming=%q\nbefore=%q",
+			inRaw,
+			beforeRaw,
+			incoming,
+			before,
+		)
 	}
 	parsedKeys, parsedRaw := inKeys, inRaw
 	if beforeParsed {
 		parsedKeys, parsedRaw = beforeKeys, beforeRaw
 	}
 	if !reflect.DeepEqual(parsedKeys, parsedRaw) {
-		t.Fatalf("accepted with one unparsed side but decoded %v != raw %v:\nincoming=%q\nbefore=%q",
-			parsedKeys, parsedRaw, incoming, before)
+		t.Fatalf(
+			"accepted with one unparsed side but decoded %v != raw %v:\nincoming=%q\nbefore=%q",
+			parsedKeys,
+			parsedRaw,
+			incoming,
+			before,
+		)
 	}
 }

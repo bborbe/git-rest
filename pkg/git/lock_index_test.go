@@ -502,7 +502,9 @@ var _ = Describe("LockIndex", func() {
 				nil,
 			)
 			_, err := handle.Check(ctx, newHead, "25 Tasks")
-			Expect(errors.Is(err, sentinel)).To(BeTrue(), "expected wrapped read error, got %v", err)
+			Expect(
+				errors.Is(err, sentinel),
+			).To(BeTrue(), "expected wrapped read error, got %v", err)
 			assertFolderEntryUnchanged(handle, wantHead, wantLocks)
 		})
 
