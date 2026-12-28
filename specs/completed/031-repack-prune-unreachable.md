@@ -1,8 +1,10 @@
 ---
-status: prompted
+status: completed
 approved: "2026-12-28T16:19:39Z"
 generating: "2026-12-28T16:40:03Z"
 prompted: "2026-12-28T16:52:11Z"
+verifying: "2026-12-28T17:29:44Z"
+completed: "2026-12-28T17:29:50Z"
 branch: dark-factory/repack-prune-unreachable
 task: 9c17f095-e95c-52b8-a37a-719cfdedfa41
 ---
