@@ -761,8 +761,15 @@ func planConflictPartitions(lines []string) (frontmatter, body []conflictRegion,
 // key sets may be disjoint here — whether a one-sided key is an addition or a
 // deletion is decided against the merge base in resolveScalarRegion, which is
 // the only place that may consult the base.
+//
+// With lockOwned set, lock_* keys are left out of both sides: the remote side
+// owns them (applyRemoteLockFields rewrites the merged lock fields to the
+// remote's copy verbatim, or removes them when the remote carries none). A
+// region that carried a lock key may then have an empty side — a remote lock
+// release removes the whole block, leaving only the other side's keys — while
+// a region without a lock key keeps the one-key-per-side shape guard.
 func parseScalarSide(
-	oursLines, theirsLines []string,
+	oursLines, theirsLines []string, lockOwned bool,
 ) ([]scalarKeyEntry, []scalarKeyEntry, bool) {
 	ours, ok := parseScalarOurs(oursLines)
 	if !ok {
@@ -772,10 +779,29 @@ func parseScalarSide(
 	if !ok {
 		return nil, nil, false
 	}
-	if len(ours) == 0 || len(theirs) == 0 {
+	hadLock := false
+	if lockOwned {
+		ours, hadLock = withoutLockEntries(ours, hadLock)
+		theirs, hadLock = withoutLockEntries(theirs, hadLock)
+	}
+	if !hadLock && (len(ours) == 0 || len(theirs) == 0) {
 		return nil, nil, false
 	}
 	return ours, theirs, true
+}
+
+// withoutLockEntries returns entries without the lock_* keys and reports
+// whether any lock_* key was present.
+func withoutLockEntries(entries []scalarKeyEntry, hadLock bool) ([]scalarKeyEntry, bool) {
+	kept := make([]scalarKeyEntry, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.key, "lock_") {
+			hadLock = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept, hadLock
 }
 
 func parseScalarOurs(lines []string) ([]scalarKeyEntry, bool) {
@@ -1084,7 +1110,11 @@ func (r *yamlMergeResolver) resolveScalarRegions(
 ) ([][]string, bool) {
 	parsed := make([]scalarRegion, 0, len(regions))
 	for _, region := range regions {
-		ours, theirs, ok := parseScalarSide(region.oursLines, region.theirsLines)
+		ours, theirs, ok := parseScalarSide(
+			region.oursLines,
+			region.theirsLines,
+			r.remoteLockFields,
+		)
 		if !ok {
 			return nil, false
 		}

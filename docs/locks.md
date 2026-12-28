@@ -180,6 +180,12 @@ A merge conflict over lock fields resolves to the remote side's `lock_*` fields
 verbatim, never a union of `lock_keys`. The ordinary `DELETE` path is
 unchanged.
 
+With the lock path enabled, a frontmatter conflict whose region carries
+`lock_*` keys resolves instead of quarantining: the `lock_*` keys are left to
+the remote side's copy (so a remote lock release removes them and a live remote
+lock is kept verbatim), the remaining keys follow the scalar rules, and a side
+left empty by the remote release is allowed.
+
 ## Configuration
 
 | Flag | Env | Default | Meaning |

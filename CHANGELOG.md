@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: resolve a frontmatter conflict that carries `lock_*` keys instead of quarantining — with the lock path enabled the scalar resolver leaves `lock_*` keys to the remote side's copy (release removes them, a live remote lock is kept verbatim), keeps merging the remaining keys, and allows a side emptied by the remote lock release
+
 ## v0.52.0
 
 - feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
