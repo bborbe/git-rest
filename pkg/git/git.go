@@ -3738,9 +3738,15 @@ func (g *git) pruneExpireOrDefault() libtime.Duration {
 // pruneExpireArg renders the prune expiry as the git argument
 // `--expire=<seconds>.seconds.ago`. git's --expire takes an approxidate, not a
 // Go duration: `15m` is misparsed as ~13 days ago and `30m` as now, so the
-// duration is converted to whole seconds.
+// duration is converted to whole seconds. A positive sub-second expiry would
+// floor to `--expire=0.seconds.ago` (prune everything, including in-flight lock
+// commits), so the rendered seconds are clamped to at least one.
 func pruneExpireArg(expire libtime.Duration) string {
-	return fmt.Sprintf("--expire=%d.seconds.ago", int64(expire.Duration()/time.Second))
+	seconds := int64(expire.Duration() / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return fmt.Sprintf("--expire=%d.seconds.ago", seconds)
 }
 
 // Repack runs one `git repack -d` and then one `git prune` for unreachable

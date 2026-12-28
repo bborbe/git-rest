@@ -73,15 +73,16 @@ type application struct {
 	Cluster               string            `required:"false" arg:"cluster"                  env:"CLUSTER"                  usage:"Cluster label for the push and lock-attempt metrics."                                                                                                                                                                   default:"unknown"`
 }
 
-// validate rejects a configuration that cannot work. A prune expiry of zero or
-// less would render as `0.seconds.ago` (prune everything) or a negative
-// approxidate, so it is a startup error when the repack loop is enabled rather
-// than a silent skip. When the repack loop is disabled the value is irrelevant.
+// validate rejects a configuration that cannot work. A prune expiry below one
+// second would floor to `--expire=0.seconds.ago` (prune everything, including
+// in-flight lock commits), so it is a startup error when the repack loop is
+// enabled rather than a silent skip. When the repack loop is disabled the value
+// is irrelevant.
 func (a *application) validate(ctx context.Context) error {
-	if a.RepackInterval > 0 && a.PruneExpire <= 0 {
+	if a.RepackInterval > 0 && a.PruneExpire < libtime.Duration(time.Second) {
 		return errors.Errorf(
 			ctx,
-			"prune-expire must be greater than 0 when repack-interval is enabled, got %s",
+			"prune-expire must be at least 1s when repack-interval is enabled, got %s",
 			a.PruneExpire.String(),
 		)
 	}

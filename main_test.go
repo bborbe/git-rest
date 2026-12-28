@@ -1153,6 +1153,9 @@ func TestPruneExpireFlags(t *testing.T) {
 	t.Run("zero expiry is rejected when the repack loop is enabled", func(t *testing.T) {
 		checkPruneExpireZeroRejected(t, bin)
 	})
+	t.Run("sub-second expiry is rejected when the repack loop is enabled", func(t *testing.T) {
+		checkPruneExpireSubSecondRejected(t, bin)
+	})
 	t.Run("zero expiry is accepted when the repack loop is disabled", func(t *testing.T) {
 		checkPruneExpireZeroAllowedWhenDisabled(t, bin)
 	})
@@ -1215,7 +1218,19 @@ func checkPruneExpireZeroRejected(t *testing.T, bin string) {
 		"--repack-interval=30m",
 		"--prune-expire=0",
 	).CombinedOutput()
-	requireCommandFailedContaining(t, err, out, "prune-expire must be greater than 0")
+	requireCommandFailedContaining(t, err, out, "prune-expire must be at least 1s")
+}
+
+func checkPruneExpireSubSecondRejected(t *testing.T, bin string) {
+	t.Helper()
+	out, err := exec.Command(
+		bin,
+		"--repo="+initFlagTestRepo(t),
+		"--listen=127.0.0.1:0",
+		"--repack-interval=30m",
+		"--prune-expire=500ms",
+	).CombinedOutput()
+	requireCommandFailedContaining(t, err, out, "prune-expire must be at least 1s")
 }
 
 func checkPruneExpireZeroAllowedWhenDisabled(t *testing.T, bin string) {

@@ -306,6 +306,13 @@ var _ = Describe("Repack", func() {
 		Expect(arg).NotTo(ContainSubstring("15m0s"))
 	})
 
+	It("clamps a positive sub-second prune expiry to one second", func() {
+		Expect(git.PruneExpireArgForTest(libtime.Duration(500 * time.Millisecond))).
+			To(Equal("--expire=1.seconds.ago"))
+		Expect(git.PruneExpireArgForTest(libtime.Duration(0))).
+			To(Equal("--expire=1.seconds.ago"))
+	})
+
 	It("prunes unreachable loose objects older than the expiry and keeps younger ones", func() {
 		commitFile("reachable.txt")
 		old := hashObjectAt("old", time.Now().Add(-20*time.Minute))
