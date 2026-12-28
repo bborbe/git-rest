@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.52.0
 
 - feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
 - feat: add the periodic incremental repack runner to the gc package — anchors its schedule on `.git/git-rest-repack-last-run`, waits only the remaining interval after a restart, logs the startup/started/finished/failed/unreadable-marker lines, and is disabled for a zero or negative interval
