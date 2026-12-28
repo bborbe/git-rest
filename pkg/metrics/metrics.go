@@ -264,7 +264,7 @@ func init() {
 		WriteCoalescedTotal,
 		WritePending,
 	)
-	for _, op := range []string{"write_file", "delete_file", "read_file", "list_files", "pull", "fetch", "push", "rebase", "gc", "repack"} {
+	for _, op := range []string{"write_file", "delete_file", "read_file", "list_files", "pull", "fetch", "push", "rebase", "gc", "repack", "prune"} {
 		GitOperationErrors.WithLabelValues(op, "").Add(0)
 	}
 	GitOperationErrors.WithLabelValues("rebase", "true").Add(0)

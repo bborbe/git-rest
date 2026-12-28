@@ -174,10 +174,9 @@ type Git interface {
 	// with no marker gets one stamped now: its first gc is then one full interval
 	// away rather than at startup.
 	LastGarbageCollect(ctx context.Context) (time.Time, error)
-	// Repack runs one `git repack -d`: it packs the loose objects into a new
-	// pack and deletes the loose copies, without pruning or expiring reflogs.
-	// It does not take the operation mutex, so reads and writes continue while
-	// it runs.
+	// Repack runs one `git repack -d` and then one `git prune` for unreachable
+	// loose objects older than the configured prune expiry. It does not take
+	// the operation mutex, so reads and writes continue while it runs.
 	Repack(ctx context.Context) error
 	// LastRepack returns when Repack was last started, read from a marker file
 	// inside .git so the schedule survives a restart. A repository with no
@@ -251,6 +250,10 @@ type GitOptions struct {
 	LockFetchTimeout libtime.Duration
 	// Cluster is the cluster label for the push and lock-attempt metrics.
 	Cluster string
+	// PruneExpire is the age cutoff for unreachable loose objects removed by
+	// the `git prune` step after each repack. Zero or negative uses the default
+	// pruneExpire (15m).
+	PruneExpire libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff. Test-only; nil uses
 	// pushBackoff.
 	lockBackoff func(attempt int) time.Duration
@@ -314,6 +317,14 @@ func WithCluster(cluster string) GitOption {
 	}
 }
 
+// WithPruneExpire sets the age cutoff for unreachable loose objects removed by
+// the git prune step after each repack.
+func WithPruneExpire(expire libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.PruneExpire = expire
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -342,6 +353,7 @@ func New(
 		lockEnabled:           gitOptions.LockEnabled,
 		lockFetchTimeout:      gitOptions.LockFetchTimeout,
 		cluster:               gitOptions.Cluster,
+		pruneExpire:           gitOptions.PruneExpire,
 		lockBackoff:           gitOptions.lockBackoff,
 		lockIndex:             newLockIndex(),
 	}
@@ -380,6 +392,7 @@ type git struct {
 	lockEnabled           bool
 	lockFetchTimeout      libtime.Duration
 	cluster               string
+	pruneExpire           libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
 	lockBackoff func(attempt int) time.Duration
 	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
@@ -3714,12 +3727,40 @@ func (g *git) LastGarbageCollect(ctx context.Context) (time.Time, error) {
 	return time.Time(g.currentDateTimeGetter.Now()), nil
 }
 
-// Repack runs one `git repack -d` and records its duration.
+// pruneExpire is the default age cutoff for unreachable loose objects removed
+// by the git prune step after each repack.
+const pruneExpire = libtime.Duration(15 * time.Minute)
+
+// pruneExpireOrDefault returns the configured prune expiry, or the default
+// when the field is unset (zero or negative).
+func (g *git) pruneExpireOrDefault() libtime.Duration {
+	if g.pruneExpire <= 0 {
+		return pruneExpire
+	}
+	return g.pruneExpire
+}
+
+// pruneExpireArg renders the prune expiry as the git argument
+// `--expire=<seconds>.seconds.ago`. git's --expire takes an approxidate, not a
+// Go duration: `15m` is misparsed as ~13 days ago and `30m` as now, so the
+// duration is converted to whole seconds. A positive sub-second expiry would
+// floor to `--expire=0.seconds.ago` (prune everything, including in-flight lock
+// commits), so the rendered seconds are clamped to at least one.
+func pruneExpireArg(expire libtime.Duration) string {
+	seconds := int64(expire.Duration() / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return fmt.Sprintf("--expire=%d.seconds.ago", seconds)
+}
+
+// Repack runs one `git repack -d` and then one `git prune` for unreachable
+// loose objects older than the configured prune expiry.
 //
 // It deliberately does not hold g.mu: a repack runs while file reads and writes
 // continue. Without -a/-A it packs only the loose objects into a new pack and
 // removes the loose copies of the packed objects, leaving existing packs
-// untouched; it runs no prune and no reflog expiry.
+// untouched.
 //
 // The marker is stamped before the repack starts, so the schedule is anchored
 // on the last attempt and not the last success.
@@ -3734,7 +3775,26 @@ func (g *git) Repack(ctx context.Context) error {
 		g.metrics.IncGitOperationError("repack")
 		return errors.Wrap(ctx, err, "git repack -d")
 	}
+	g.prune(ctx)
 	return nil
+}
+
+// prune removes unreachable loose objects older than the configured prune
+// expiry. It does not take g.mu. A failure is logged and recorded in the prune
+// error counter but never returned: the repack itself succeeded and the loop
+// must keep running; unreachable objects stay loose until the next tick.
+func (g *git) prune(ctx context.Context) {
+	arg := pruneExpireArg(g.pruneExpireOrDefault())
+	slog.InfoContext(ctx, "git-rest: scheduled repack prune started", "expire", arg)
+	start := g.currentDateTimeGetter.Now()
+	err := g.runCmd(ctx, g.repoPath, "prune", arg)
+	g.metrics.ObserveGitOperation("prune", time.Since(time.Time(start)).Seconds())
+	if err != nil {
+		g.metrics.IncGitOperationError("prune")
+		slog.WarnContext(ctx, "git-rest: scheduled repack prune failed", "error", err)
+		return
+	}
+	slog.InfoContext(ctx, "git-rest: scheduled repack prune finished")
 }
 
 // repackMarkerName is the file inside .git whose modification time records

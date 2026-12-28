@@ -49,6 +49,7 @@ type application struct {
 	FlushTimeout          libtime.Duration  `required:"false" arg:"flush-timeout"            env:"FLUSH_TIMEOUT"            usage:"budget for the pre-pull flush, independent of the pull timeout; the retry fetch after a rejected push can take minutes (0 = default 10m)"                                                                               default:"10m"`
 	GCInterval            libtime.Duration  `required:"false" arg:"gc-interval"              env:"GC_INTERVAL"              usage:"how often git-rest runs git gc; git's own auto-maintenance is disabled, so this is the only gc. 0 disables it."                                                                                                         default:"24h"`
 	RepackInterval        libtime.Duration  `required:"false" arg:"repack-interval"          env:"REPACK_INTERVAL"          usage:"how often git-rest runs git repack -d to pack loose objects; 0 disables it."                                                                                                                                            default:"0"`
+	PruneExpire           libtime.Duration  `required:"false" arg:"prune-expire"             env:"PRUNE_EXPIRE"             usage:"how old unreachable loose objects must be before the scheduled repack prunes them; must be greater than 0 when --repack-interval is enabled."                                                                           default:"15m"`
 	BuildGitVersion       string            `required:"false" arg:"build-git-version"        env:"BUILD_GIT_VERSION"        usage:"Build Git version"                                                                                                                                                                                                      default:"dev"`
 	BuildGitCommit        string            `required:"false" arg:"build-git-commit"         env:"BUILD_GIT_COMMIT"         usage:"Build Git commit hash"                                                                                                                                                                                                  default:"none"`
 	BuildDate             *libtime.DateTime `required:"false" arg:"build-date"               env:"BUILD_DATE"               usage:"Build timestamp (RFC3339)"`
@@ -72,7 +73,26 @@ type application struct {
 	Cluster               string            `required:"false" arg:"cluster"                  env:"CLUSTER"                  usage:"Cluster label for the push and lock-attempt metrics."                                                                                                                                                                   default:"unknown"`
 }
 
+// validate rejects a configuration that cannot work. A prune expiry below one
+// second would floor to `--expire=0.seconds.ago` (prune everything, including
+// in-flight lock commits), so it is a startup error when the repack loop is
+// enabled rather than a silent skip. When the repack loop is disabled the value
+// is irrelevant.
+func (a *application) validate(ctx context.Context) error {
+	if a.RepackInterval > 0 && a.PruneExpire < libtime.Duration(time.Second) {
+		return errors.Errorf(
+			ctx,
+			"prune-expire must be at least 1s when repack-interval is enabled, got %s",
+			a.PruneExpire.String(),
+		)
+	}
+	return nil
+}
+
 func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) error {
+	if err := a.validate(ctx); err != nil {
+		return err
+	}
 	metrics.NewBuildInfoMetrics(a.BuildGitVersion, a.BuildGitCommit).SetBuildInfo(a.BuildDate)
 
 	if err := a.bootstrap(ctx); err != nil {
@@ -641,6 +661,7 @@ func (a *application) createGitClient(ctx context.Context) (git.Git, error) {
 		git.WithLockEnabled(a.LockEnabled),
 		git.WithLockFetchTimeout(a.LockFetchTimeout),
 		git.WithCluster(a.Cluster),
+		git.WithPruneExpire(a.PruneExpire),
 	)
 	if err := gitClient.ConfigureClaimMirror(ctx); err != nil {
 		slog.WarnContext(

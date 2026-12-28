@@ -62,7 +62,8 @@ All flags can be set as environment variables.
 | `--repo` | `REPO` | yes | — | Path to git repository on disk |
 | `--pull-interval` | `PULL_INTERVAL` | no | `30s` | Periodic `git pull` interval |
 | `--gc-interval` | `GC_INTERVAL` | no | `24h` | How often git-rest runs `git gc`. git's own auto-maintenance is disabled at startup, so this is the only gc; `0` disables it |
-| `--repack-interval` | `REPACK_INTERVAL` | no | `0` | How often git-rest runs `git repack -d` to pack loose objects into a new pack and delete the loose copies; `0` disables it. The daily `git gc` still prunes and consolidates packs |
+| `--repack-interval` | `REPACK_INTERVAL` | no | `0` | How often git-rest runs `git repack -d` to pack loose objects into a new pack and delete the loose copies; `0` disables it. Each repack also prunes unreachable loose objects older than `--prune-expire`; the daily `git gc` still consolidates packs |
+| `--prune-expire` | `PRUNE_EXPIRE` | no | `15m` | How old unreachable loose objects must be before the scheduled repack prunes them with `git prune --expire=<seconds>.seconds.ago`; must be at least 1s when `--repack-interval` is enabled (sub-second would floor to `--expire=0.seconds.ago`). Runs only with the repack loop |
 | `--write-coalesce` | `WRITE_COALESCE` | no | `true` | Coalesce file writes into one commit and one push per window |
 | `--write-coalesce-delay` | `WRITE_COALESCE_DELAY` | no | `30s` | Flush after the pending set has been quiet this long |
 | `--write-coalesce-max-delay` | `WRITE_COALESCE_MAX_DELAY` | no | `120s` | Flush when the oldest pending write is this old |
