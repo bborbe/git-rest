@@ -418,6 +418,108 @@ func TestFlushPushRetryKeepsPendingWrite(t *testing.T) {
 	}
 }
 
+// TestPullWithRepeatedPendingWriteAndUntrackedFileSucceeds covers the "nothing
+// staged" decision: a pending path written A -> B -> A leaves the index equal
+// to HEAD while the entry is still pending, and a stray untracked file makes
+// git's commit message differ from "nothing to commit". Pull must still succeed
+// and reach the upstream head.
+func TestPullWithRepeatedPendingWriteAndUntrackedFileSucceeds(t *testing.T) {
+	ctx := context.Background()
+	client, fake, work, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	if err := client.FlushPending(ctx); err != nil {
+		t.Fatalf("flush A: %v", err)
+	}
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated+"\nB\n"),
+	); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("write A again: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "stray.txt"), []byte("stray\n"), 0o600); err != nil {
+		t.Fatalf("write untracked file: %v", err)
+	}
+
+	peer, _ := newLockPriorityPeer(t, bare)
+	commitFile(t, peer, "peer.txt", "peer\n", "peer change")
+	mustGit(t, peer, "push", "origin", "main")
+
+	if err := client.Pull(ctx); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	wantHead := strings.TrimSpace(mustGit(t, bare, "rev-parse", "main"))
+	gotHead := strings.TrimSpace(mustGit(t, work, "rev-parse", "HEAD"))
+	if gotHead != wantHead {
+		t.Fatalf("local HEAD = %s, want upstream %s", gotHead, wantHead)
+	}
+	if got := lockPriorityPendingCount(fake); got != 0 {
+		t.Fatalf("pending count after Pull = %d, want 0", got)
+	}
+}
+
+// TestPullCommitsPendingWriteBeforeMerge covers the commit before the pull's
+// merge: a write arriving during the pre-pull flush push is committed locally
+// before the sync's merge, so the merge sees a clean tree and no rescue branch
+// is created.
+func TestPullCommitsPendingWriteBeforeMerge(t *testing.T) {
+	ctx := context.Background()
+	client, _, work, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	marker, release, count := installBlockingNonLockPushHook(t, bare)
+	pullDone := make(chan error, 1)
+	go func() {
+		pullDone <- client.Pull(ctx)
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated+"\nsecond\n"),
+	); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+
+	peer, _ := newLockPriorityPeer(t, bare)
+	commitFile(
+		t, peer, "tasks/ordinary.md", priorityOrdinarySeed+"peer\n", "git-rest: lock peer change",
+	)
+	mustGit(t, peer, "push", "origin", "main")
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	if !waitFor(t, 20*time.Second, func() bool { return parkCount(t, count) >= 2 }) {
+		t.Fatal("pull's merge push did not park")
+	}
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	if err := waitErr(t, pullDone, 30*time.Second, "Pull"); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	if got := mustGit(t, work, "show", "HEAD:tasks/ordinary.md"); !strings.Contains(got, "second") {
+		t.Fatalf("pending write missing from local HEAD:\n%s", got)
+	}
+	if refs := strings.TrimSpace(
+		mustGit(t, bare, "for-each-ref", "--format=%(refname)", "refs/heads/rescue/"),
+	); refs != "" {
+		t.Fatalf("rescue branch created for a pending write: %s", refs)
+	}
+}
+
 // TestPushRetryMergeHoldsRepositoryMutexAndPushReleasesIt covers AC3: the
 // retry's fetch-and-merge runs under the repository mutex while every push
 // attempt runs without it.

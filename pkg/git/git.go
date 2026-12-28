@@ -1430,6 +1430,54 @@ func (g *git) clearFlushedPendingLocked(snapshot map[string]pendingWrite) {
 	g.metrics.SetWritePending(len(g.pending))
 }
 
+// hasStagedChanges reports whether the index holds staged changes relative to
+// HEAD. It decides from git's exit code (`git diff --cached --quiet`: 0 = no
+// staged changes, 1 = staged changes) rather than from git's message text,
+// which differs with the tree state ("nothing to commit", "nothing added to
+// commit but untracked files present", "no changes added to commit").
+func (g *git) hasStagedChanges(ctx context.Context) (bool, error) {
+	// #nosec G204 -- binary is hardcoded to "git"; args are internal subcommands, not user input
+	cmd := exec.CommandContext(ctx, "git", "diff", "--cached", "--quiet")
+	cmd.Dir = g.repoPath
+	cmd.WaitDelay = gitWaitDelay
+	configureProcessGroup(cmd)
+	cmd.Env = g.childEnv()
+	err := cmd.Run()
+	if err == nil {
+		return false, nil
+	}
+	var exitErr *exec.ExitError
+	if stderrors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return true, nil
+	}
+	return false, errors.Wrap(ctx, err, "git diff --cached --quiet")
+}
+
+// commitStagedPending commits the staged pending write set with message when
+// the index differs from HEAD and reports whether a commit was made. A pending
+// path written A -> B -> A leaves the index equal to HEAD while the entry is
+// still pending, so the "nothing staged" case is normal and is not an error.
+// The caller holds the repository mutex.
+func (g *git) commitStagedPending(ctx context.Context, message string) (bool, error) {
+	staged, err := g.hasStagedChanges(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !staged {
+		return false, nil
+	}
+	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
+	if err != nil {
+		return false, errors.Wrapf(
+			ctx,
+			err,
+			"git commit: %s",
+			strings.TrimSpace(string(commitOut)),
+		)
+	}
+	return true, nil
+}
+
 // commitPendingLocked commits the pending write set without pushing and clears
 // the entries it committed, so a merge that follows starts from a clean working
 // tree: a staged pending write would make the merge refuse and send the tree to
@@ -1448,21 +1496,18 @@ func (g *git) commitPendingLocked(ctx context.Context) error {
 	}
 	sort.Strings(paths)
 	message := g.flushCommitMessageLocked(paths)
-	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
-	if err != nil && !strings.Contains(string(commitOut), "nothing to commit") {
-		return errors.Wrapf(
-			ctx,
-			err,
-			"git commit pending writes: %s",
-			strings.TrimSpace(string(commitOut)),
-		)
+	committed, err := g.commitStagedPending(ctx, message)
+	if err != nil {
+		return errors.Wrap(ctx, err, "commit pending writes")
 	}
 	g.clearFlushedPendingLocked(snapshot)
-	slog.InfoContext(
-		ctx,
-		"git-rest: committed pending writes",
-		"paths", len(paths),
-	)
+	if committed {
+		slog.InfoContext(
+			ctx,
+			"git-rest: committed pending writes",
+			"paths", len(paths),
+		)
+	}
 	return nil
 }
 
@@ -1492,10 +1537,9 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 	sort.Strings(paths)
 	message := g.flushCommitMessageLocked(paths)
 
-	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
-	if err != nil && !strings.Contains(string(commitOut), "nothing to commit") {
+	if _, err := g.commitStagedPending(ctx, message); err != nil {
 		g.metrics.IncWriteFlush("error")
-		return errors.Wrapf(ctx, err, "git commit: %s", strings.TrimSpace(string(commitOut)))
+		return errors.Wrap(ctx, err, "git commit")
 	}
 
 	pushOutcome := "skipped"
