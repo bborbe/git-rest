@@ -150,6 +150,19 @@ type FakeGit struct {
 		result1 time.Time
 		result2 error
 	}
+	LastRepackStub        func(context.Context) (time.Time, error)
+	lastRepackMutex       sync.RWMutex
+	lastRepackArgsForCall []struct {
+		arg1 context.Context
+	}
+	lastRepackReturns struct {
+		result1 time.Time
+		result2 error
+	}
+	lastRepackReturnsOnCall map[int]struct {
+		result1 time.Time
+		result2 error
+	}
 	ListClaimRefsStub        func(context.Context, string) ([]git.ClaimRef, error)
 	listClaimRefsMutex       sync.RWMutex
 	listClaimRefsArgsForCall []struct {
@@ -257,6 +270,17 @@ type FakeGit struct {
 	releaseLockReturnsOnCall map[int]struct {
 		result1 git.LockReleaseResult
 		result2 error
+	}
+	RepackStub        func(context.Context) error
+	repackMutex       sync.RWMutex
+	repackArgsForCall []struct {
+		arg1 context.Context
+	}
+	repackReturns struct {
+		result1 error
+	}
+	repackReturnsOnCall map[int]struct {
+		result1 error
 	}
 	StatusStub        func(context.Context) (git.Status, error)
 	statusMutex       sync.RWMutex
@@ -1057,6 +1081,70 @@ func (fake *FakeGit) LastGarbageCollectReturnsOnCall(i int, result1 time.Time, r
 	}{result1, result2}
 }
 
+func (fake *FakeGit) LastRepack(arg1 context.Context) (time.Time, error) {
+	fake.lastRepackMutex.Lock()
+	ret, specificReturn := fake.lastRepackReturnsOnCall[len(fake.lastRepackArgsForCall)]
+	fake.lastRepackArgsForCall = append(fake.lastRepackArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.LastRepackStub
+	fakeReturns := fake.lastRepackReturns
+	fake.recordInvocation("LastRepack", []interface{}{arg1})
+	fake.lastRepackMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeGit) LastRepackCallCount() int {
+	fake.lastRepackMutex.RLock()
+	defer fake.lastRepackMutex.RUnlock()
+	return len(fake.lastRepackArgsForCall)
+}
+
+func (fake *FakeGit) LastRepackCalls(stub func(context.Context) (time.Time, error)) {
+	fake.lastRepackMutex.Lock()
+	defer fake.lastRepackMutex.Unlock()
+	fake.LastRepackStub = stub
+}
+
+func (fake *FakeGit) LastRepackArgsForCall(i int) context.Context {
+	fake.lastRepackMutex.RLock()
+	defer fake.lastRepackMutex.RUnlock()
+	argsForCall := fake.lastRepackArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeGit) LastRepackReturns(result1 time.Time, result2 error) {
+	fake.lastRepackMutex.Lock()
+	defer fake.lastRepackMutex.Unlock()
+	fake.LastRepackStub = nil
+	fake.lastRepackReturns = struct {
+		result1 time.Time
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeGit) LastRepackReturnsOnCall(i int, result1 time.Time, result2 error) {
+	fake.lastRepackMutex.Lock()
+	defer fake.lastRepackMutex.Unlock()
+	fake.LastRepackStub = nil
+	if fake.lastRepackReturnsOnCall == nil {
+		fake.lastRepackReturnsOnCall = make(map[int]struct {
+			result1 time.Time
+			result2 error
+		})
+	}
+	fake.lastRepackReturnsOnCall[i] = struct {
+		result1 time.Time
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *FakeGit) ListClaimRefs(arg1 context.Context, arg2 string) ([]git.ClaimRef, error) {
 	fake.listClaimRefsMutex.Lock()
 	ret, specificReturn := fake.listClaimRefsReturnsOnCall[len(fake.listClaimRefsArgsForCall)]
@@ -1569,6 +1657,67 @@ func (fake *FakeGit) ReleaseLockReturnsOnCall(i int, result1 git.LockReleaseResu
 		result1 git.LockReleaseResult
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *FakeGit) Repack(arg1 context.Context) error {
+	fake.repackMutex.Lock()
+	ret, specificReturn := fake.repackReturnsOnCall[len(fake.repackArgsForCall)]
+	fake.repackArgsForCall = append(fake.repackArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.RepackStub
+	fakeReturns := fake.repackReturns
+	fake.recordInvocation("Repack", []interface{}{arg1})
+	fake.repackMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *FakeGit) RepackCallCount() int {
+	fake.repackMutex.RLock()
+	defer fake.repackMutex.RUnlock()
+	return len(fake.repackArgsForCall)
+}
+
+func (fake *FakeGit) RepackCalls(stub func(context.Context) error) {
+	fake.repackMutex.Lock()
+	defer fake.repackMutex.Unlock()
+	fake.RepackStub = stub
+}
+
+func (fake *FakeGit) RepackArgsForCall(i int) context.Context {
+	fake.repackMutex.RLock()
+	defer fake.repackMutex.RUnlock()
+	argsForCall := fake.repackArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeGit) RepackReturns(result1 error) {
+	fake.repackMutex.Lock()
+	defer fake.repackMutex.Unlock()
+	fake.RepackStub = nil
+	fake.repackReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeGit) RepackReturnsOnCall(i int, result1 error) {
+	fake.repackMutex.Lock()
+	defer fake.repackMutex.Unlock()
+	fake.RepackStub = nil
+	if fake.repackReturnsOnCall == nil {
+		fake.repackReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.repackReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *FakeGit) Status(arg1 context.Context) (git.Status, error) {

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
+
 ## v0.51.4
 
 - test: add the SC3 lock-path load harness (`hack/sc3-load-harness.sh`) — sustained lock-POST load against a git-rest instance whose lock and release pushes are slowed to 115 s, reporting push, flush, pull-skipped and fetch-first counts
