@@ -1,7 +1,8 @@
 ---
-status: draft
+status: approved
 spec: [030-periodic-incremental-repack]
 created: "2026-12-28T11:08:42Z"
+queued: "2026-12-28T11:52:54Z"
 branch: dark-factory/periodic-incremental-repack
 task: ac04204a-6e54-5d55-99d3-8b730ea26996
 ---

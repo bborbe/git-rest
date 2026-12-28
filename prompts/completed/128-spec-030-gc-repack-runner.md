@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [030-periodic-incremental-repack]
+summary: Added the periodic incremental repack runner (NewRepack) in pkg/gc/repack.go with Ginkgo tests in pkg/gc/repack_test.go and a CHANGELOG Unreleased entry, leaving gc.go and gc_test.go unchanged.
+execution_id: ac04204a-6e54-5d55-99d3-8b730ea26996-exec-128-spec-030-gc-repack-runner
+dark-factory-version: dev
 created: "2026-12-28T11:08:42Z"
 queued: "2026-12-28T11:48:49Z"
+started: "2026-12-28T11:52:41Z"
+completed: "2026-12-28T11:59:40Z"
 branch: dark-factory/periodic-incremental-repack
 task: ac04204a-6e54-5d55-99d3-8b730ea26996
 ---
