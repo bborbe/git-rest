@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## v0.51.4
+
+- test: add the SC3 lock-path load harness (`hack/sc3-load-harness.sh`) — sustained lock-POST load against a git-rest instance whose lock and release pushes are slowed to 115 s, reporting push, flush, pull-skipped and fetch-first counts
+
 ## v0.51.3
 
 - fix: release the repository mutex before a lock take or release push so a background flush, pull or ordinary write acquires it and completes while a lock push is in flight; lock semantics, retry, and priority ordering are unchanged
