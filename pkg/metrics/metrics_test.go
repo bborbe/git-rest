@@ -172,6 +172,17 @@ var _ = Describe("GitOperationErrors repack label", func() {
 	})
 })
 
+var _ = Describe("GitOperationErrors prune label", func() {
+	It("is pre-initialised to 0 with conflict=\"\" at init() time", func() {
+		value, found := gatherCounterVecLabelsPresent(
+			"git_rest_git_operation_errors_total",
+			map[string]string{"operation": "prune", "conflict": ""},
+		)
+		Expect(found).To(BeTrue(), "operation=prune conflict= must be registered at init() time")
+		Expect(value).To(Equal(0.0))
+	})
+})
+
 var _ = Describe("ResolverFailuresTotal quarantine_io_failed label", func() {
 	It("is pre-initialised to 0 alongside the existing five label values", func() {
 		Expect(gatherCounterVecLabelValue(

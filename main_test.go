@@ -1139,6 +1139,137 @@ func TestRepackFlags(t *testing.T) {
 	})
 }
 
+// TestPruneExpireFlags exercises the prune-expire flag and env var through the
+// real argument parser, its startup validation, and the disabled repack loop.
+func TestPruneExpireFlags(t *testing.T) {
+	bin := buildGitRestTestBinary(t)
+
+	t.Run("--help lists the flag", func(t *testing.T) {
+		checkPruneExpireHelp(t, bin)
+	})
+	t.Run("default is 15m and the repack loop is disabled", func(t *testing.T) {
+		checkPruneExpireDefault(t, bin)
+	})
+	t.Run("zero expiry is rejected when the repack loop is enabled", func(t *testing.T) {
+		checkPruneExpireZeroRejected(t, bin)
+	})
+	t.Run("zero expiry is accepted when the repack loop is disabled", func(t *testing.T) {
+		checkPruneExpireZeroAllowedWhenDisabled(t, bin)
+	})
+	t.Run("flag is accepted with a positive repack interval", func(t *testing.T) {
+		checkPruneExpirePositive(t, bin)
+	})
+	t.Run("PRUNE_EXPIRE env is accepted", func(t *testing.T) {
+		checkPruneExpireEnv(t, bin)
+	})
+	t.Run("invalid PRUNE_EXPIRE is rejected at parse time", func(t *testing.T) {
+		checkPruneExpireInvalidEnv(t, bin)
+	})
+	t.Run("no prune runs when the repack interval is 0", func(t *testing.T) {
+		checkNoPruneWhenRepackDisabled(t, bin)
+	})
+}
+
+func requireStderrContains(t *testing.T, stderr string, markers ...string) {
+	t.Helper()
+	for _, marker := range markers {
+		if !strings.Contains(stderr, marker) {
+			t.Fatalf("expected stderr to contain %q, got %s", marker, stderr)
+		}
+	}
+}
+
+func requireCommandFailedContaining(t *testing.T, err error, out []byte, marker string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected non-zero exit, output=%s", out)
+	}
+	if !strings.Contains(string(out), marker) {
+		t.Fatalf("expected output to contain %q, got %s", marker, out)
+	}
+}
+
+func checkPruneExpireHelp(t *testing.T, bin string) {
+	t.Helper()
+	out, err := exec.Command(bin, "--help").CombinedOutput()
+	if err != nil {
+		t.Fatalf("--help failed: %v: %s", err, out)
+	}
+	if !strings.Contains(string(out), "prune-expire") {
+		t.Fatalf("expected --help to mention prune-expire, got %s", out)
+	}
+}
+
+func checkPruneExpireDefault(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryFor(t, bin, initFlagTestRepo(t), nil)
+	requireStderrContains(t, stderr, "PruneExpire '15m'", "git-rest: scheduled repack disabled")
+}
+
+func checkPruneExpireZeroRejected(t *testing.T, bin string) {
+	t.Helper()
+	out, err := exec.Command(
+		bin,
+		"--repo="+initFlagTestRepo(t),
+		"--listen=127.0.0.1:0",
+		"--repack-interval=30m",
+		"--prune-expire=0",
+	).CombinedOutput()
+	requireCommandFailedContaining(t, err, out, "prune-expire must be greater than 0")
+}
+
+func checkPruneExpireZeroAllowedWhenDisabled(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryFor(t, bin, initFlagTestRepo(t), nil, "--prune-expire=0")
+	requireStderrContains(t, stderr, "git-rest: scheduled repack disabled")
+}
+
+func checkPruneExpirePositive(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryFor(
+		t, bin, initFlagTestRepo(t), nil, "--repack-interval=30m", "--prune-expire=30m",
+	)
+	requireStderrContains(t, stderr, "git-rest: scheduled repack enabled", "PruneExpire '30m'")
+}
+
+func checkPruneExpireEnv(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryFor(
+		t, bin, initFlagTestRepo(t), []string{"PRUNE_EXPIRE=30m"}, "--repack-interval=30m",
+	)
+	requireStderrContains(t, stderr, "PruneExpire '30m'")
+}
+
+func checkPruneExpireInvalidEnv(t *testing.T, bin string) {
+	t.Helper()
+	cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
+	cmd.Env = append(os.Environ(), "PRUNE_EXPIRE=bogus")
+	out, err := cmd.CombinedOutput()
+	requireCommandFailedContaining(t, err, out, "parse app failed")
+}
+
+func checkNoPruneWhenRepackDisabled(t *testing.T, bin string) {
+	t.Helper()
+	repo := initFlagTestRepo(t)
+	hashCmd := exec.Command("git", "-C", repo, "hash-object", "-w", "--stdin")
+	hashCmd.Stdin = strings.NewReader("old")
+	out, err := hashCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hash-object: %v: %s", err, out)
+	}
+	sha := strings.TrimSpace(string(out))
+	objPath := filepath.Join(repo, ".git", "objects", sha[:2], sha[2:])
+	mtime := time.Now().Add(-20 * time.Minute)
+	if err := os.Chtimes(objPath, mtime, mtime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	stderr := runBinaryFor(t, bin, repo, nil, "--prune-expire=15m")
+	requireStderrContains(t, stderr, "git-rest: scheduled repack disabled")
+	if err := exec.Command("git", "-C", repo, "cat-file", "-e", sha).Run(); err != nil {
+		t.Fatalf("expected old unreachable object to survive, cat-file failed: %v", err)
+	}
+}
+
 // runBinaryFor starts the binary, waits one second, kills it, waits for exit
 // and returns the captured stderr. Reading the buffer after Wait avoids racing
 // the process's stderr copier goroutine.

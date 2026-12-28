@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: prune unreachable loose objects on the scheduled repack tick — `Repack` runs `git prune --expire=<seconds>.seconds.ago` after `git repack -d` (default `--prune-expire` / `PRUNE_EXPIRE` `15m`, validated against `--repack-interval`), logs the prune outcome, and records `operation="prune"` in the git-operation duration histogram and pre-initialised error counter; a prune failure is logged and counted but never fails the repack or stops the loop
+
 ## v0.52.0
 
 - feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
