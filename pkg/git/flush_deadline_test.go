@@ -291,12 +291,14 @@ func TestFlushPendingRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	git.WaitBackgroundFlushForTest(client)
 }
 
-// TestWriteFileRespectsDeadlineDuringBackgroundFlush proves the HTTP write path
-// is not blocked past its own context while a background flush holds the
-// repository mutex: a write whose context ends fails at its deadline instead of
-// hanging behind the flush for minutes.
+// TestWriteFileRespectsDeadlineDuringBackgroundFlush proves the background flush
+// releases the repository mutex before its push: a write whose context has a
+// 200 ms deadline acquires the mutex, stages the file and enqueues it
+// immediately while the flush push is parked in the slow hook. It no longer
+// blocks behind the flush push, and the new write stays pending for the next
+// flush.
 func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
-	client, _, _, bare := newCoalesceFixtureWithMetricsAndOptions(t, git.CoalesceConfig{
+	client, fake, _, bare := newCoalesceFixtureWithMetricsAndOptions(t, git.CoalesceConfig{
 		Enabled:  true,
 		Delay:    time.Hour,
 		MaxDelay: time.Hour,
@@ -316,11 +318,14 @@ func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 	writeCtx, writeCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer writeCancel()
 	started := time.Now()
-	if err := client.WriteFile(writeCtx, "notes/y.md", []byte("M")); err == nil {
-		t.Fatal("want WriteFile to fail at its deadline while the background flush holds the mutex")
+	if err := client.WriteFile(writeCtx, "notes/y.md", []byte("M")); err != nil {
+		t.Fatalf(
+			"WriteFile while the background flush push is parked: %v; want it to stage and enqueue",
+			err,
+		)
 	}
 	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
-		t.Fatalf("WriteFile blocked for %v past its 200ms deadline", elapsed)
+		t.Fatalf("WriteFile blocked for %v behind the parked background flush push", elapsed)
 	}
 
 	landed := waitFor(t, 15*time.Second, func() bool {
@@ -333,6 +338,9 @@ func TestWriteFileRespectsDeadlineDuringBackgroundFlush(t *testing.T) {
 		t.Fatal("background flush did not land after WriteFile returned")
 	}
 	git.WaitBackgroundFlushForTest(client)
+	if got := lockPriorityPendingCount(fake); got != 1 {
+		t.Fatalf("pending count after background flush = %d, want 1 (notes/y.md)", got)
+	}
 }
 
 // TestFlushDeadlineCut proves a flush that cannot finish is cut at its own

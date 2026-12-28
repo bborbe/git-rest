@@ -186,6 +186,10 @@ the remote side's copy (so a remote lock release removes them and a live remote
 lock is kept verbatim), the remaining keys follow the scalar rules, and a side
 left empty by the remote release is allowed.
 
+## Pull and flush mutex rule
+
+The pull and flush paths hold the repository mutex only for their local work — the fetch, the merge and the commit construction — and release it before every push: the pull's local-ahead push, merge-and-push and resolved-conflict push, and the flush's push. The dirty-tree rescue push keeps the mutex held across the push and the reset that follows it, so a write arriving during the rescue cannot be staged and then wiped by the reset; pending writes are committed before a pull or push-retry merge, so an acknowledged write is never sent to the rescue reset. The mutex is re-acquired for each push retry's fetch-and-merge and released again before the retried push, and the mutex is held again before the pull or flush returns to its caller. A lock take, lock release, flush or ordinary write waiting for the mutex therefore acquires it and completes while a pull or flush push is in flight. The ordinary-write, delete, recover-pending-writes and claim-ref pushes keep their current scope and hold the mutex across the push and its retries.
+
 ## Configuration
 
 | Flag | Env | Default | Meaning |
@@ -201,7 +205,7 @@ Every push — ordinary and lock — records four separate series with labels
 
 | Series | Meaning |
 |--------|---------|
-| `git_rest_push_lock_wait_seconds` | Time blocked on the repository mutex before the push starts; for a lock push, the wait for its fetch-and-commit acquisition |
+| `git_rest_push_lock_wait_seconds` | Time blocked on the repository mutex before the push starts; for a lock push, the wait for its fetch-and-commit acquisition; for a pull or flush push, the wait for its fetch-and-merge acquisition |
 | `git_rest_push_git_run_seconds` | Duration of the `git push` subprocess |
 | `git_rest_push_bytes_sent` | Size of the pushed pack in bytes |
 | `git_rest_push_reply_seconds` | Time from the request reaching the remote to the ref-update answer |
