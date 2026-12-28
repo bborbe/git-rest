@@ -1,8 +1,9 @@
 ---
-status: prompted
+status: verifying
 approved: "2026-12-27T23:03:18Z"
 generating: "2026-12-27T23:33:26Z"
 prompted: "2026-12-27T23:55:16Z"
+verifying: "2026-12-28T00:29:48Z"
 branch: dark-factory/bug-lock-attempt-mutex-hold
 ---
 
