@@ -1354,8 +1354,9 @@ func (g *git) FlushPending(ctx context.Context) error {
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
-	defer g.mu.Unlock()
-	return g.flushPendingLocked(ctx)
+	lease := newRepoLockLease(g)
+	defer lease.release()
+	return g.flushPendingLocked(withRepoLockLease(ctx, lease))
 }
 
 // FlushPendingIfDue flushes when the trailing delay or max-delay has elapsed.
@@ -1364,7 +1365,8 @@ func (g *git) FlushPendingIfDue(ctx context.Context) error {
 	if err := g.lockWithContext(ctx); err != nil {
 		return errors.Wrap(ctx, err, "flush pending writes")
 	}
-	defer g.mu.Unlock()
+	lease := newRepoLockLease(g)
+	defer lease.release()
 	if len(g.pending) == 0 {
 		return nil
 	}
@@ -1375,7 +1377,7 @@ func (g *git) FlushPendingIfDue(ctx context.Context) error {
 	if !trailingDue && !maxDue {
 		return nil
 	}
-	return g.flushPendingLocked(ctx)
+	return g.flushPendingLocked(withRepoLockLease(ctx, lease))
 }
 
 // pendingBoundsLocked returns the oldest firstSeen and the most recent
@@ -1392,10 +1394,36 @@ func (g *git) pendingBoundsLocked() (oldest, latest time.Time) {
 	return oldest, latest
 }
 
-// flushPendingLocked commits and pushes the pending write set. A push failure
-// or a flush cut at its own deadline leaves the commit at HEAD, clears the
-// pending set, and returns the push error. The caller holds g.mu.
+// clearFlushedPendingLocked removes the pending entries the flush committed,
+// leaving any entry created or updated while the push was in flight for the
+// next flush. An entry is cleared only when it is unchanged since snapshot (the
+// same created flag and firstSeen/lastModified instants). The caller holds the
+// repository mutex.
+func (g *git) clearFlushedPendingLocked(snapshot map[string]pendingWrite) {
+	for path, entry := range snapshot {
+		current, ok := g.pending[path]
+		if !ok {
+			continue
+		}
+		if current.created == entry.created &&
+			current.firstSeen.Equal(entry.firstSeen) &&
+			current.lastModified.Equal(entry.lastModified) {
+			delete(g.pending, path)
+		}
+	}
+	g.metrics.SetWritePending(len(g.pending))
+}
+
+// flushPendingLocked commits and pushes the pending write set. The repository
+// mutex is held only for reading the pending snapshot, building the commit
+// message and running git commit; the push runs without it, the retry's
+// fetch-and-merge re-acquires it and releases it again before the retried push,
+// and the mutex is re-acquired before the flush records its outcome. A push
+// failure or a flush cut at its own deadline leaves the commit at HEAD, clears
+// the pending entries it committed, and returns the push error. The caller
+// holds g.mu and passes its lease in ctx.
 func (g *git) flushPendingLocked(ctx context.Context) error {
+	lease := repoLockLeaseFromContext(ctx)
 	if len(g.pending) == 0 {
 		return nil
 	}
@@ -1404,8 +1432,10 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 	}
 
 	paths := make([]string, 0, len(g.pending))
-	for path := range g.pending {
+	snapshot := make(map[string]pendingWrite, len(g.pending))
+	for path, entry := range g.pending {
 		paths = append(paths, path)
+		snapshot[path] = entry
 	}
 	sort.Strings(paths)
 	message := g.flushCommitMessageLocked(paths)
@@ -1419,15 +1449,23 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 	pushOutcome := "skipped"
 	if g.hasRemote(ctx) {
 		if pushErr := g.pushWithRetry(ctx, ""); pushErr != nil {
-			g.retainCommitAfterFailedPushLocked(ctx, paths, pushErr)
+			// pushWithRetry re-acquires with the caller's ctx, which may be done
+			// when the flush was cut at its deadline; a non-cancelled re-acquire
+			// guarantees the retained commit and the pending clear run under the
+			// repository mutex. The lease stays unheld if the acquire fails and
+			// the guarded release is then a no-op.
+			if acquireErr := lease.acquire(context.WithoutCancel(ctx)); acquireErr != nil {
+				g.metrics.IncWriteFlush("error")
+				return errors.Wrap(ctx, pushErr, "git push")
+			}
+			g.retainCommitAfterFailedPushLocked(ctx, paths, snapshot, pushErr)
 			g.metrics.IncWriteFlush("error")
 			return errors.Wrap(ctx, pushErr, "git push")
 		}
 		pushOutcome = "ok"
 	}
 
-	g.pending = make(map[string]pendingWrite)
-	g.metrics.SetWritePending(0)
+	g.clearFlushedPendingLocked(snapshot)
 	g.metrics.IncWriteFlush("ok")
 	slog.InfoContext(
 		ctx,
@@ -1439,21 +1477,22 @@ func (g *git) flushPendingLocked(ctx context.Context) error {
 }
 
 // retainCommitAfterFailedPushLocked keeps the commit a failed flush push left at
-// HEAD and clears the pending set, so a delivery failure never unmakes the
-// write: the commit stays in local history for the next pull to push or merge.
-// The HEAD read runs without cancellation because a flush cut by its own
-// deadline still holds a committed HEAD, and rev-parse is a fast local
-// operation.
+// HEAD and clears the pending entries it committed, so a delivery failure never
+// unmakes the write: the commit stays in local history for the next pull to push
+// or merge, and a write that arrived during the push stays pending. The HEAD read
+// runs without cancellation because a flush cut by its own deadline still holds a
+// committed HEAD, and rev-parse is a fast local operation. The caller holds the
+// repository mutex.
 func (g *git) retainCommitAfterFailedPushLocked(
 	ctx context.Context,
 	paths []string,
+	snapshot map[string]pendingWrite,
 	pushErr error,
 ) {
 	headOut, headErr := g.runCmdOutput(
 		context.WithoutCancel(ctx), g.repoPath, "rev-parse", "HEAD",
 	)
-	g.pending = make(map[string]pendingWrite)
-	g.metrics.SetWritePending(0)
+	g.clearFlushedPendingLocked(snapshot)
 	if headErr != nil {
 		slog.WarnContext(
 			ctx,
@@ -1567,11 +1606,14 @@ func (g *git) DeleteFile(ctx context.Context, path string) error {
 		g.metrics.IncGitOperationError("delete_file")
 		return errors.Wrap(ctx, err, "delete file lock")
 	}
-	defer g.mu.Unlock()
+	lease := newRepoLockLease(g)
+	defer lease.release()
 
 	// Flush pending writes first: a delete that jumped the queue would leave the
-	// path re-created by the later flush.
-	if err := g.flushPendingLocked(ctx); err != nil {
+	// path re-created by the later flush. The flush releases the repository mutex
+	// before its own push and re-acquires it before returning; this delete's own
+	// push keeps the mutex held across the push and its retries.
+	if err := g.flushPendingLocked(withRepoLockLease(ctx, lease)); err != nil {
 		g.metrics.IncGitOperationError("delete_file")
 		return errors.Wrap(ctx, err, "flush pending writes before delete")
 	}
@@ -2997,9 +3039,11 @@ func (g *git) flushTimeoutOrDefault() libtime.Duration {
 // beginBackgroundFlush starts the pre-pull flush of the pending write set on a
 // context detached from the caller's deadline and bounded by flushTimeout,
 // unless a flush is already in flight; it returns a channel that is closed once
-// the in-flight flush has finished. The flush holds g.mu for its whole run, so
-// no other git operation overlaps it. A flush that is cut by its own deadline
-// logs git-rest: flush deadline exceeded.
+// the in-flight flush has finished. The flush holds g.mu only for its local
+// work (reading the pending set, building the message and running git commit)
+// and releases it before the push, so a lock take or release, a pull or an
+// ordinary write acquires it and completes while the flush push is in flight. A
+// flush that is cut by its own deadline logs git-rest: flush deadline exceeded.
 func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 	g.flushMu.Lock()
 	defer g.flushMu.Unlock()
@@ -3023,7 +3067,8 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 			slog.WarnContext(ctx, "git-rest: flush lock wait cancelled", "error", err)
 			return nil
 		}
-		defer g.mu.Unlock()
+		lease := newRepoLockLease(g)
+		defer lease.release()
 		if len(g.pending) > 0 {
 			slog.InfoContext(
 				ctx,
@@ -3032,7 +3077,7 @@ func (g *git) beginBackgroundFlush(ctx context.Context) <-chan struct{} {
 				"paths", len(g.pending),
 			)
 		}
-		if err := g.flushPendingLocked(flushCtx); err != nil {
+		if err := g.flushPendingLocked(withRepoLockLease(flushCtx, lease)); err != nil {
 			if errors.Is(flushCtx.Err(), context.DeadlineExceeded) {
 				slog.WarnContext(
 					ctx,

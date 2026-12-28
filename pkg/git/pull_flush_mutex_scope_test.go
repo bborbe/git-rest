@@ -6,12 +6,14 @@ package git_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bborbe/git-rest/mocks"
 	"github.com/bborbe/git-rest/pkg/git"
 )
 
@@ -115,6 +117,17 @@ func commitFile(t *testing.T, repo, path, content, message string) {
 	}
 	mustGit(t, repo, "add", path)
 	mustGit(t, repo, "commit", "-m", message)
+}
+
+// flushPendingLogLines returns the slog lines recording a completed flush.
+func flushPendingLogLines(logs string) []string {
+	var lines []string
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "git-rest: flushed pending writes") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // assertRepoMutexFree fails unless the repository mutex can be acquired within
@@ -395,5 +408,245 @@ func TestPushRetryMergeHoldsRepositoryMutexAndPushReleasesIt(t *testing.T) {
 		if got := mustGit(t, bare, "show", file.path); !strings.Contains(got, file.want) {
 			t.Fatalf("%s missing from origin:\n%s", file.path, got)
 		}
+	}
+}
+
+// TestFlushPushReleasesRepositoryMutexBeforePush covers AC2: the repository
+// mutex is free while a flush push is parked in the origin's pre-receive hook.
+//
+// On 621e7629 (v0.51.3) the probe times out because FlushPending holds the
+// repository mutex across its push; it passes after this change.
+func TestFlushPushReleasesRepositoryMutexBeforePush(t *testing.T) {
+	ctx := context.Background()
+	client, fake, _, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := lockPriorityPendingCount(fake); got != 1 {
+		t.Fatalf("pending count after write = %d, want 1", got)
+	}
+	marker, release, _ := installBlockingNonLockPushHook(t, bare)
+	buf, restore := captureSlogLogs()
+	defer restore()
+
+	flushDone := make(chan error, 1)
+	go func() {
+		flushDone <- client.FlushPending(ctx)
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	acquired := make(chan func(), 1)
+	go func() { acquired <- git.HoldRepoLockForTest(client) }()
+	var releaseLock func()
+	select {
+	case releaseLock = <-acquired:
+	case <-time.After(2 * time.Second):
+	}
+	if releaseLock == nil {
+		// Release the hook so the parked flush finishes and the probe goroutine
+		// drains before failing, rather than leaking a blocked waiter.
+		_ = os.WriteFile(release, []byte("go\n"), 0o600)
+		select {
+		case releaseLock = <-acquired:
+			releaseLock()
+		case <-time.After(10 * time.Second):
+		}
+		select {
+		case <-flushDone:
+		case <-time.After(30 * time.Second):
+		}
+		t.Fatal("repository mutex was not acquirable while the flush push was parked")
+	}
+	releaseLock()
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	select {
+	case err := <-flushDone:
+		if err != nil {
+			t.Fatalf("FlushPending: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for FlushPending")
+	}
+
+	lines := flushPendingLogLines(buf.String())
+	if len(lines) != 1 || !strings.Contains(lines[0], "push=ok") {
+		t.Fatalf("want one flushed-pending-writes log with push=ok, logs:\n%s", buf.String())
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/ordinary.md"); !strings.Contains(
+		got,
+		"updated",
+	) {
+		t.Fatalf("tasks/ordinary.md missing updated content on origin:\n%s", got)
+	}
+}
+
+// TestFlushPushKeepsConcurrentWritePending covers AC4: a write arriving while a
+// flush push is parked stages and stays pending for the next flush.
+//
+// On 621e7629 (v0.51.3) the write during the parked flush push blocks on the
+// repository mutex and fails its deadline; after the fix it stages and stays
+// pending for the next flush.
+func TestFlushPushKeepsConcurrentWritePending(t *testing.T) {
+	ctx := context.Background()
+	client, fake, _, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	marker, release, _ := installBlockingNonLockPushHook(t, bare)
+	buf, restore := captureSlogLogs()
+	defer restore()
+
+	flushDone := make(chan error, 1)
+	go func() {
+		flushDone <- client.FlushPending(ctx)
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.WriteFile(
+		writeCtx,
+		"tasks/second.md",
+		[]byte("---\ntitle: Second\nstatus: todo\nphase: execution\n---\n# Second\n\nsecond\n"),
+	); err != nil {
+		t.Fatalf("write during parked flush push: %v", err)
+	}
+	if got := lockPriorityPendingCount(fake); got != 2 {
+		t.Fatalf("pending count after concurrent write = %d, want 2", got)
+	}
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	select {
+	case err := <-flushDone:
+		if err != nil {
+			t.Fatalf("first FlushPending: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for first FlushPending")
+	}
+
+	assertFirstFlushExcludesConcurrentWrite(t, fake, bare, flushPendingLogLines(buf.String()))
+
+	if err := os.Remove(filepath.Join(bare, "hooks", "pre-receive")); err != nil {
+		t.Fatalf("remove blocking hook: %v", err)
+	}
+	if err := client.FlushPending(ctx); err != nil {
+		t.Fatalf("second FlushPending: %v", err)
+	}
+	assertSecondFlushCarriesConcurrentWrite(t, fake, bare, flushPendingLogLines(buf.String()))
+}
+
+// assertFirstFlushExcludesConcurrentWrite checks the first flush committed and
+// pushed only tasks/ordinary.md, leaving tasks/second.md pending.
+func assertFirstFlushExcludesConcurrentWrite(
+	t *testing.T,
+	fake *mocks.FakeMetrics,
+	bare string,
+	lines []string,
+) {
+	t.Helper()
+	if len(lines) != 1 {
+		t.Fatalf("want exactly 1 flushed-pending-writes log, got %d", len(lines))
+	}
+	if !strings.Contains(lines[0], "paths=1") || !strings.Contains(lines[0], "push=ok") {
+		t.Fatalf("first flush log = %q, want paths=1 and push=ok", lines[0])
+	}
+	if got := lockPriorityPendingCount(fake); got != 1 {
+		t.Fatalf("pending count after first flush = %d, want 1 (tasks/second.md)", got)
+	}
+	firstHead := remoteHead(t, bare)
+	changed := strings.Fields(mustGit(t, bare, "show", "--name-only", "--format=", firstHead))
+	if len(changed) != 1 || changed[0] != "tasks/ordinary.md" {
+		t.Fatalf("first flush commit changed %v, want [tasks/ordinary.md]", changed)
+	}
+}
+
+// assertSecondFlushCarriesConcurrentWrite checks the second flush committed and
+// pushed tasks/second.md and cleared the pending set.
+func assertSecondFlushCarriesConcurrentWrite(
+	t *testing.T,
+	fake *mocks.FakeMetrics,
+	bare string,
+	lines []string,
+) {
+	t.Helper()
+	if len(lines) != 2 {
+		t.Fatalf("want 2 flushed-pending-writes logs, got %d", len(lines))
+	}
+	if !strings.Contains(lines[1], "paths=1") || !strings.Contains(lines[1], "push=ok") {
+		t.Fatalf("second flush log = %q, want paths=1 and push=ok", lines[1])
+	}
+	if got := lockPriorityPendingCount(fake); got != 0 {
+		t.Fatalf("pending count after second flush = %d, want 0", got)
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/second.md"); !strings.Contains(got, "second") {
+		t.Fatalf("tasks/second.md missing content on origin:\n%s", got)
+	}
+	if got := strings.TrimSpace(
+		mustGit(t, bare, "log", "-1", "--format=%s", "main"),
+	); got != "git-rest: create tasks/second.md" {
+		t.Fatalf("last commit subject = %q, want %q", got, "git-rest: create tasks/second.md")
+	}
+}
+
+// TestOrdinaryWritePushKeepsRepositoryMutex covers AC6: an ordinary write keeps
+// holding the repository mutex across its push and its retries, so a concurrent
+// flush with a deadline times out while the write's push is parked.
+//
+// The test passes both on 621e7629 and on the fix, and fails against a build
+// that releases the repository mutex before an ordinary write's push (mutation
+// check).
+func TestOrdinaryWritePushKeepsRepositoryMutex(t *testing.T) {
+	ctx := context.Background()
+	client, _, _, bare := newLockPriorityFixture(t)
+	marker, release, _ := installBlockingNonLockPushHook(t, bare)
+
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- client.WriteFile(
+			ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated),
+		)
+	}()
+	// The marker assertion runs before the probe so a run that never parked the
+	// push cannot pass.
+	waitForFile(t, marker, 10*time.Second)
+
+	flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := client.FlushPending(flushCtx)
+	if err == nil {
+		t.Fatal(
+			"FlushPending acquired the repository mutex while the ordinary write's push was parked",
+		)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FlushPending error = %v, want context.DeadlineExceeded", err)
+	}
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for WriteFile")
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/ordinary.md"); !strings.Contains(
+		got,
+		"updated",
+	) {
+		t.Fatalf("tasks/ordinary.md missing updated content on origin:\n%s", got)
 	}
 }

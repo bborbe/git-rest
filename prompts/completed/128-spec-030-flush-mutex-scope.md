@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [030-bug-pull-flush-push-mutex-release]
+summary: Released the repository mutex before the flush push with snapshot-clearing of committed pending entries, added the three flush/ordinary-write scope integration tests, updated the stale deadline test and CHANGELOG, and make precommit passed.
+execution_id: a13bbe20-e6ac-574b-b2bf-c9dfdc1fccd0-exec-128-spec-030-flush-mutex-scope
+dark-factory-version: dev
 created: "2026-12-28T14:57:19Z"
 queued: "2026-12-28T15:48:42Z"
+started: "2026-12-28T16:08:47Z"
+completed: "2026-12-28T16:27:31Z"
 branch: dark-factory/bug-pull-flush-push-mutex-release
 task: a13bbe20-e6ac-574b-b2bf-c9dfdc1fccd0
 ---
