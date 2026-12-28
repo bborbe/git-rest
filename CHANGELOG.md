@@ -10,6 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## v0.52.1
 
+- fix: serialize the lock path's fetch, commit and push behind a lock-path push gate, so two concurrent lock take/release operations no longer build commits on the same fetched head and get their pushes rejected by each other; the repository mutex is still released before the push, so a flush, pull or ordinary write keeps running while a lock push is in flight
 - fix: release the repository mutex before every pull-path push (local-ahead, merge-and-push and resolved-conflict) and re-acquire it for each push retry's fetch-and-merge so a lock take, lock release, flush or ordinary write acquires the mutex and completes while a pull push is in flight
 - fix: release the repository mutex before the flush push and re-acquire it for each retry's fetch-and-merge so a lock take, lock release, pull or ordinary write acquires the mutex and completes while a flush push is in flight; a write arriving during the flush push stays pending for the next flush
 - fix: release the repository mutex before the pull's and flush's pushes so a lock take, lock release, flush or ordinary write acquires it and completes while a pull or flush push is in flight; the mutex is re-acquired for each retry's fetch-and-merge, pull and flush semantics are unchanged, and the ordinary-write, delete, recover-pending-writes and claim-ref push scope is unchanged

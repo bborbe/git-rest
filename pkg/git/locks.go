@@ -1190,6 +1190,10 @@ func (g *git) takeLockAttemptLocked(
 	request LockRequest,
 	attempt int,
 ) (LockResult, bool, error) {
+	if err := g.lockPushGate.Lock(ctx); err != nil {
+		return LockResult{}, false, errors.Wrap(ctx, err, "take lock push gate")
+	}
+	defer g.lockPushGate.Unlock()
 	contended, err := g.lockPriorityWithContextContended(ctx)
 	if err != nil {
 		return LockResult{}, false, errors.Wrap(ctx, err, "take lock repository lock")
@@ -1540,6 +1544,10 @@ func (g *git) releaseLockAttemptLocked(
 	branch, path, lockID string,
 	attempt int,
 ) (LockReleaseResult, bool, error) {
+	if err := g.lockPushGate.Lock(ctx); err != nil {
+		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "release lock push gate")
+	}
+	defer g.lockPushGate.Unlock()
 	contended, err := g.lockPriorityWithContextContended(ctx)
 	if err != nil {
 		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "release lock repository lock")
