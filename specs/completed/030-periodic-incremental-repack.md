@@ -1,8 +1,10 @@
 ---
-status: prompted
+status: completed
 approved: "2026-12-28T10:58:01Z"
 generating: "2026-12-28T11:03:08Z"
 prompted: "2026-12-28T11:28:06Z"
+verifying: "2026-12-28T12:17:25Z"
+completed: "2026-12-28T12:17:31Z"
 branch: dark-factory/periodic-incremental-repack
 task: ac04204a-6e54-5d55-99d3-8b730ea26996
 ---
