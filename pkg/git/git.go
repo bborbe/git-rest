@@ -361,7 +361,12 @@ type git struct {
 	repoPath string
 	// mu is the repository mutex. The lock path takes it as a priority waiter so
 	// a lock commit and push never wait behind a queued ordinary-write flush.
-	mu                    repoMutex
+	mu repoMutex
+	// lockPushGate serializes the lock path's fetch, commit and push so two
+	// concurrent lock take/release operations never build a commit on the same
+	// fetched head and get their pushes rejected by each other. g.mu is still
+	// taken inside the gate for the local work and released before the push.
+	lockPushGate          repoMutex
 	metrics               metrics.Metrics
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sshKeyPath            SSHKeyPath
