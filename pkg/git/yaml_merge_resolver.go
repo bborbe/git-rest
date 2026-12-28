@@ -156,7 +156,7 @@ func (r *yamlMergeResolver) resolveOne(ctx context.Context, path string) error {
 		ctx,
 		path,
 		spliceConflictRegions(lines, regions, replacements),
-		conflictCarriesLockKey(string(raw), regions),
+		conflictCarriesLockKey(string(raw)),
 	)
 	if err != nil {
 		return err
@@ -812,34 +812,15 @@ func withoutLockEntries(entries []scalarKeyEntry, hadLock bool) ([]scalarKeyEntr
 	return kept, hadLock
 }
 
-// conflictCarriesLockKey reports whether the raw conflicted content or any
-// conflict region carries one of the five lock fields. The scalar resolver
-// strips lock entries from a region before the merged page is built, so the
-// merged page alone no longer shows the lock; this fact keeps
-// applyRemoteLockFields failing closed when the remote lock state is unknown.
-func conflictCarriesLockKey(raw string, regions []conflictRegion) bool {
-	if pageCarriesLockKey(raw) {
-		return true
-	}
-	for _, region := range regions {
-		for _, line := range region.oursLines {
-			if lockLineKey(line) {
-				return true
-			}
-		}
-		for _, line := range region.theirsLines {
-			if lockLineKey(line) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// lockLineKey reports whether line is a top-level lock field line.
-func lockLineKey(line string) bool {
-	key, ok := topLevelKey(line)
-	return ok && isKnownLockFieldKey(key)
+// conflictCarriesLockKey reports whether the raw conflicted content carries
+// one of the five lock fields on either side. The scalar resolver strips lock
+// entries from a region before the merged page is built, so the merged page
+// alone no longer shows the lock; this fact keeps applyRemoteLockFields
+// failing closed when the remote lock state is unknown. It scans the raw
+// conflicted file line by line, so conflict markers and an unparseable
+// frontmatter do not hide a lock line.
+func conflictCarriesLockKey(raw string) bool {
+	return contentCarriesLockField(raw)
 }
 
 func parseScalarOurs(lines []string) ([]scalarKeyEntry, bool) {
@@ -1264,7 +1245,7 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 		ctx,
 		path,
 		spliceConflictRegions(lines, conflictRegions, replacements),
-		conflictCarriesLockKey(raw, conflictRegions),
+		conflictCarriesLockKey(raw),
 	)
 	if err != nil {
 		return true, err

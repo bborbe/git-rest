@@ -422,3 +422,64 @@ func TestLockFreeConflictUnreadableRemoteBehavesAsBefore(t *testing.T) {
 		t.Fatalf("resolved file lost the newer field:\n%s", after)
 	}
 }
+
+// TestQuarantineRestoreRemoteOnlyLockFailsClosed proves the quarantine restore
+// fails closed when only the remote side carries the lock and the stage-3 read
+// fails: HEAD's lock-less page must not be restored and committed.
+func TestQuarantineRestoreRemoteOnlyLockFailsClosed(t *testing.T) {
+	const taskRel = "tasks/Release bborbe-attention-controller 9d893ca.md"
+	base := "---\ntitle: Release\nlast_result_status: running\n---\n# Release\n"
+	ours := "---\ntitle: Release\nlast_result_status: needs_input\n---\n# Release\n"
+	theirs := "---\ntitle: Release\n" +
+		"lock_cluster: \"nukeprod\"\n" +
+		"lock_id: \"c19c3cdf-7775-45c6-a19f-85d71f3083f7\"\n" +
+		"lock_valid_until: \"2026-12-28T13:55:37Z\"\n" +
+		"lock_keys: [\"task/bb8b8f67-d35d-5021-a3a5-6c3b9b5b5009\"]\n" +
+		"last_result_status: done\n---\n# Release\n"
+
+	dir := setupConflictedMergeRepo(t, base, ours, theirs, taskRel)
+	deleteStage3Blob(t, dir, taskRel)
+	g := git.New(
+		dir,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		git.NewMarkerResolver(dir),
+		git.WithLockEnabled(true),
+	)
+	_, _, err := git.QuarantinedRestoredContentForTest(context.Background(), g, taskRel)
+	if !errors.Is(err, git.ErrConflictResolutionFailed) {
+		t.Fatalf(
+			"quarantine restore with remote-only lock and unreadable stage 3: got %v, want ErrConflictResolutionFailed",
+			err,
+		)
+	}
+}
+
+// TestQuarantineRestoreLockFreeUnreadableRemoteBehavesAsBefore proves a
+// conflict with no lock field on any side keeps the old behaviour when the
+// stage-3 read fails: no error and no restored lock.
+func TestQuarantineRestoreLockFreeUnreadableRemoteBehavesAsBefore(t *testing.T) {
+	const taskRel = "tasks/PR Review github - bborbe-trading - 9 - e0881b45 - fix.md"
+	base := "---\ntitle: PR Review\nlast_result_status: running\n---\n# PR Review\n"
+	ours := "---\ntitle: PR Review\nlast_result_status: needs_input\n---\n# PR Review\n"
+	theirs := "---\ntitle: PR Review\nlast_result_status: done\n---\n# PR Review\n"
+
+	dir := setupConflictedMergeRepo(t, base, ours, theirs, taskRel)
+	deleteStage3Blob(t, dir, taskRel)
+	g := git.New(
+		dir,
+		&noopMetrics{},
+		libtime.NewCurrentDateTime(),
+		"",
+		git.NewMarkerResolver(dir),
+		git.WithLockEnabled(true),
+	)
+	_, hasRestored, err := git.QuarantinedRestoredContentForTest(context.Background(), g, taskRel)
+	if err != nil {
+		t.Fatalf("quarantine restore lock-free conflict with unreadable stage 3: %v", err)
+	}
+	if hasRestored {
+		t.Fatalf("lock-free page reported a restored lock")
+	}
+}

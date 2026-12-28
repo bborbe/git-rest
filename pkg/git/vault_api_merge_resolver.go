@@ -160,18 +160,16 @@ func (r *vaultAPIMergeResolver) Resolve(ctx context.Context, conflictedPaths []s
 }
 
 // applyLockFields rewrites content's lock fields to the remote side's copy
-// verbatim; the content is the merge result, not a stripped conflict page, so
-// its own lock keys carry the lock-conflict fact.
+// verbatim. lockConflict is derived from the three conflict sides, not from
+// content: the merged result may have dropped a lock field one of the sides
+// carried, and an unreadable remote side must then fail closed.
 func (r *vaultAPIMergeResolver) applyLockFields(
-	ctx context.Context, path, content string,
+	ctx context.Context, path, content string, base, ours, theirs Side,
 ) (string, error) {
-	return applyRemoteLockFields(
-		ctx,
-		r.repoPath,
-		path,
-		content,
-		pageCarriesLockKey(content),
-	)
+	lockConflict := pageCarriesLockKey(base.Content) ||
+		pageCarriesLockKey(ours.Content) ||
+		pageCarriesLockKey(theirs.Content)
+	return applyRemoteLockFields(ctx, r.repoPath, path, content, lockConflict)
 }
 
 func (r *vaultAPIMergeResolver) resolveOne(ctx context.Context, path string) error {
@@ -234,7 +232,7 @@ func (r *vaultAPIMergeResolver) resolveOne(ctx context.Context, path string) err
 	}
 	content := result.Content
 	if r.remoteLockFields {
-		locked, lockErr := r.applyLockFields(ctx, path, content)
+		locked, lockErr := r.applyLockFields(ctx, path, content, base, ours, theirs)
 		if lockErr != nil {
 			glog.Warningf(
 				"vault-api-merge-resolver: %q apply remote lock fields failed: %v",

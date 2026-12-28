@@ -2754,6 +2754,17 @@ func (g *git) quarantinedRestoredContent(
 		)
 		return "", false, nil
 	}
+	conflicted, conflictedErr := os.ReadFile(
+		filepath.Join(g.repoPath, path),
+	) // #nosec G304 -- path is conflict-reported, validated above
+	if conflictedErr != nil {
+		return "", false, errors.Wrapf(
+			ctx,
+			ErrConflictResolutionFailed,
+			"read conflicted file for lock restore: %v",
+			conflictedErr,
+		)
+	}
 	remote, present, readErr := remoteConflictSide(ctx, g.repoPath, path)
 	updated, applyErr := applyRemoteLockFieldsFromRead(
 		ctx,
@@ -2761,7 +2772,7 @@ func (g *git) quarantinedRestoredContent(
 		remote,
 		present,
 		readErr,
-		pageCarriesLockKey(string(headContent)),
+		contentCarriesLockField(string(conflicted)),
 	)
 	if applyErr != nil {
 		return "", false, applyErr
