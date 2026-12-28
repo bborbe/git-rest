@@ -8,6 +8,13 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
+- feat: add the periodic incremental repack runner to the gc package — anchors its schedule on `.git/git-rest-repack-last-run`, waits only the remaining interval after a restart, logs the startup/started/finished/failed/unreadable-marker lines, and is disabled for a zero or negative interval
+- feat: add a periodic incremental repack (`--repack-interval` / `REPACK_INTERVAL`, default `0` disabled) that runs `git repack -d` on the gc marker schedule and a per-vault `repackInterval` chart value, bounding loose-object growth between the daily gc runs
+- feat: helm chart 0.1.10 adds per-vault `repackInterval` (renders REPACK_INTERVAL only when set; default off renders no new env)
+
 ## v0.51.4
 
 - test: add the SC3 lock-path load harness (`hack/sc3-load-harness.sh`) — sustained lock-POST load against a git-rest instance whose lock and release pushes are slowed to 115 s, reporting push, flush, pull-skipped and fetch-first counts
