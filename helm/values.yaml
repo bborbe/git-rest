@@ -113,6 +113,11 @@ alerts:
 #       pullTimeout: "120s"
 #       # Optional: overrides the top-level flushTimeout for this vault.
 #       flushTimeout: "20m"
+#       # Optional: run a periodic incremental `git repack -d` for this vault.
+#       # Renders REPACK_INTERVAL on this vault's StatefulSet only when set; an
+#       # unset value renders no env var and git-rest's default 0 disables the
+#       # loop. Quoted duration string, e.g. "30m".
+#       repackInterval: "30m"
 #       # Optional: enable the task-file lock path for this vault. Off by default
 #       # (the chart renders no LOCK_ENABLED env); true renders LOCK_ENABLED=true.
 #       lockEnabled: false

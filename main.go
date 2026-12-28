@@ -48,6 +48,7 @@ type application struct {
 	PullTimeout           libtime.Duration  `required:"false" arg:"pull-timeout"             env:"PULL_TIMEOUT"             usage:"per-pull timeout; subprocess is aborted if it exceeds this duration (0 = no timeout)"                                                                                                                                   default:"60s"`
 	FlushTimeout          libtime.Duration  `required:"false" arg:"flush-timeout"            env:"FLUSH_TIMEOUT"            usage:"budget for the pre-pull flush, independent of the pull timeout; the retry fetch after a rejected push can take minutes (0 = default 10m)"                                                                               default:"10m"`
 	GCInterval            libtime.Duration  `required:"false" arg:"gc-interval"              env:"GC_INTERVAL"              usage:"how often git-rest runs git gc; git's own auto-maintenance is disabled, so this is the only gc. 0 disables it."                                                                                                         default:"24h"`
+	RepackInterval        libtime.Duration  `required:"false" arg:"repack-interval"          env:"REPACK_INTERVAL"          usage:"how often git-rest runs git repack -d to pack loose objects; 0 disables it."                                                                                                                                            default:"0"`
 	BuildGitVersion       string            `required:"false" arg:"build-git-version"        env:"BUILD_GIT_VERSION"        usage:"Build Git version"                                                                                                                                                                                                      default:"dev"`
 	BuildGitCommit        string            `required:"false" arg:"build-git-commit"         env:"BUILD_GIT_COMMIT"         usage:"Build Git commit hash"                                                                                                                                                                                                  default:"none"`
 	BuildDate             *libtime.DateTime `required:"false" arg:"build-date"               env:"BUILD_DATE"               usage:"Build timestamp (RFC3339)"`
@@ -110,6 +111,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.createHTTPServer(gitClient, metrics.NewMetrics(), a.Repo),
 		a.createMemoryReporter(),
 		a.createGarbageCollector(gitClient),
+		a.createRepacker(gitClient),
 	)
 }
 
@@ -699,6 +701,15 @@ func (a *application) createGitRefresher(gitClient git.Git) run.Func {
 func (a *application) createGarbageCollector(gitClient git.Git) run.Func {
 	return func(ctx context.Context) error {
 		return gc.New(gitClient, a.GCInterval, libtime.NewCurrentDateTime()).Run(ctx)
+	}
+}
+
+// createRepacker runs git repack -d on git-rest's own schedule. It packs loose
+// objects into a new pack without pruning, so the loose set stays bounded
+// between the daily gc runs. A zero interval disables it.
+func (a *application) createRepacker(gitClient git.Git) run.Func {
+	return func(ctx context.Context) error {
+		return gc.NewRepack(gitClient, a.RepackInterval, libtime.NewCurrentDateTime()).Run(ctx)
 	}
 }
 

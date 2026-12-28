@@ -174,6 +174,16 @@ type Git interface {
 	// with no marker gets one stamped now: its first gc is then one full interval
 	// away rather than at startup.
 	LastGarbageCollect(ctx context.Context) (time.Time, error)
+	// Repack runs one `git repack -d`: it packs the loose objects into a new
+	// pack and deletes the loose copies, without pruning or expiring reflogs.
+	// It does not take the operation mutex, so reads and writes continue while
+	// it runs.
+	Repack(ctx context.Context) error
+	// LastRepack returns when Repack was last started, read from a marker file
+	// inside .git so the schedule survives a restart. A repository with no
+	// marker gets one stamped now: its first repack is then one full interval
+	// away rather than at startup.
+	LastRepack(ctx context.Context) (time.Time, error)
 	// ConfigureClaimMirror configures the clone's origin fetch to carry the claim
 	// namespace into refs/claim-mirror/* and enables remote.origin.prune. It is
 	// idempotent and must never abort startup on failure.
@@ -3605,6 +3615,74 @@ func (g *git) LastGarbageCollect(ctx context.Context) (time.Time, error) {
 	}
 	if err := g.stampGarbageCollect(ctx); err != nil {
 		return time.Time{}, errors.Wrap(ctx, err, "stamp gc marker")
+	}
+	return time.Time(g.currentDateTimeGetter.Now()), nil
+}
+
+// Repack runs one `git repack -d` and records its duration.
+//
+// It deliberately does not hold g.mu: a repack runs while file reads and writes
+// continue. Without -a/-A it packs only the loose objects into a new pack and
+// removes the loose copies of the packed objects, leaving existing packs
+// untouched; it runs no prune and no reflog expiry.
+//
+// The marker is stamped before the repack starts, so the schedule is anchored
+// on the last attempt and not the last success.
+func (g *git) Repack(ctx context.Context) error {
+	if err := g.stampRepack(ctx); err != nil {
+		return errors.Wrap(ctx, err, "record repack start time")
+	}
+	start := g.currentDateTimeGetter.Now()
+	err := g.runCmd(ctx, g.repoPath, "repack", "-d")
+	g.metrics.ObserveGitOperation("repack", time.Since(time.Time(start)).Seconds())
+	if err != nil {
+		g.metrics.IncGitOperationError("repack")
+		return errors.Wrap(ctx, err, "git repack -d")
+	}
+	return nil
+}
+
+// repackMarkerName is the file inside .git whose modification time records
+// when Repack was last started. It lives in .git so it is never committed
+// and shares the repository's volume, which is what makes it survive a restart.
+const repackMarkerName = "git-rest-repack-last-run"
+
+func (g *git) repackMarkerPath() string {
+	return filepath.Join(g.repoPath, ".git", repackMarkerName)
+}
+
+// stampRepack sets the marker's modification time to now, creating it when
+// absent.
+func (g *git) stampRepack(ctx context.Context) error {
+	path := g.repackMarkerPath()
+	// #nosec G304 -- path is the repository's own .git directory plus a constant name
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "open repack marker %s", path)
+	}
+	if err := file.Close(); err != nil {
+		return errors.Wrapf(ctx, err, "close repack marker %s", path)
+	}
+	now := time.Time(g.currentDateTimeGetter.Now())
+	if err := os.Chtimes(path, now, now); err != nil {
+		return errors.Wrapf(ctx, err, "set repack marker time %s", path)
+	}
+	return nil
+}
+
+// LastRepack returns the marker's modification time. When the marker does not
+// exist it is created with the current time and that time is returned.
+func (g *git) LastRepack(ctx context.Context) (time.Time, error) {
+	path := g.repackMarkerPath()
+	info, err := os.Stat(path)
+	if err == nil {
+		return info.ModTime(), nil
+	}
+	if !os.IsNotExist(err) {
+		return time.Time{}, errors.Wrapf(ctx, err, "stat repack marker %s", path)
+	}
+	if err := g.stampRepack(ctx); err != nil {
+		return time.Time{}, errors.Wrap(ctx, err, "stamp repack marker")
 	}
 	return time.Time(g.currentDateTimeGetter.Now()), nil
 }

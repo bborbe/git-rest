@@ -161,6 +161,17 @@ var _ = Describe("BodyMergedTotal", func() {
 	})
 })
 
+var _ = Describe("GitOperationErrors repack label", func() {
+	It("is pre-initialised to 0 with conflict=\"\" at init() time", func() {
+		value, found := gatherCounterVecLabelsPresent(
+			"git_rest_git_operation_errors_total",
+			map[string]string{"operation": "repack", "conflict": ""},
+		)
+		Expect(found).To(BeTrue(), "operation=repack conflict= must be registered at init() time")
+		Expect(value).To(Equal(0.0))
+	})
+})
+
 var _ = Describe("ResolverFailuresTotal quarantine_io_failed label", func() {
 	It("is pre-initialised to 0 alongside the existing five label values", func() {
 		Expect(gatherCounterVecLabelValue(
@@ -258,6 +269,32 @@ var _ = Describe("RefRequestsTotal", func() {
 		Expect(seen["put/413"]).To(BeTrue(), "put/413")
 	})
 })
+
+// gatherCounterVecLabelsPresent reports whether a CounterVec series with all
+// the given labels and values is present in the default registry, and returns
+// its counter value.
+func gatherCounterVecLabelsPresent(name string, labels map[string]string) (float64, bool) {
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	Expect(err).NotTo(HaveOccurred())
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			matched := len(m.GetLabel()) == len(labels)
+			for _, l := range m.GetLabel() {
+				if v, ok := labels[l.GetName()]; !ok || v != l.GetValue() {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return m.GetCounter().GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
 
 // gatherCounterVecLabelPresent reports whether a CounterVec series with the
 // given label value is present in the default registry. A value-only lookup
