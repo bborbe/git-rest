@@ -796,7 +796,11 @@ func TestLockTakeReplacesQuotedExpiredLockFields(t *testing.T) {
 		t,
 		map[string]string{"25 Tasks/task.md": quoted},
 	)
-	result, err := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-1"))
+	result, err := client.TakeLock(
+		context.Background(),
+		"25 Tasks/task.md",
+		lockTestRequest("lock-1"),
+	)
 	if err != nil {
 		t.Fatalf("TakeLock: %v", err)
 	}
@@ -846,7 +850,11 @@ func TestLockRefusesNonSimpleLockFields(t *testing.T) {
 				map[string]string{"25 Tasks/task.md": content},
 			)
 			before := strings.TrimSpace(mustGit(t, bare, "rev-parse", "refs/heads/main"))
-			_, takeErr := client.TakeLock(context.Background(), "25 Tasks/task.md", lockTestRequest("lock-2"))
+			_, takeErr := client.TakeLock(
+				context.Background(),
+				"25 Tasks/task.md",
+				lockTestRequest("lock-2"),
+			)
 			if !errors.Is(takeErr, git.ErrLockFieldsReadonly) {
 				t.Fatalf("expected ErrLockFieldsReadonly from take, got %v", takeErr)
 			}

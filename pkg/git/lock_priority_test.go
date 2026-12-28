@@ -209,7 +209,9 @@ var _ = Describe("Lock priority", func() {
 
 		lockHead := remoteHead(t, bare)
 		Expect(lockHead).To(
-			Equal(result.HeadSHA), "remote head = %s, want lock commit %s", lockHead, result.HeadSHA,
+			Equal(
+				result.HeadSHA,
+			), "remote head = %s, want lock commit %s", lockHead, result.HeadSHA,
 		)
 		parent := strings.TrimSpace(mustGit(t, bare, "rev-parse", lockHead+"^"))
 		Expect(parent).To(
@@ -474,7 +476,9 @@ var _ = Describe("Lock priority", func() {
 		)
 		localHead := strings.TrimSpace(mustGit(t, work, "rev-parse", "main"))
 		Expect(localHead).To(
-			Equal(baseHead), "local branch moved after losing take: got %s want %s", localHead, baseHead,
+			Equal(
+				baseHead,
+			), "local branch moved after losing take: got %s want %s", localHead, baseHead,
 		)
 
 		// Part 2: a slow Pull merges a competing lock commit; the blocked take
@@ -519,7 +523,9 @@ var _ = Describe("Lock priority", func() {
 			BeNumerically(">=", 1),
 			"TakeLock did not queue behind the running pull",
 		)
-		Expect(os.WriteFile(hookRelease, []byte("go\n"), 0o600)).To(Succeed(), "release blocking hook")
+		Expect(
+			os.WriteFile(hookRelease, []byte("go\n"), 0o600),
+		).To(Succeed(), "release blocking hook")
 		select {
 		case err := <-pullDone:
 			Expect(err).NotTo(HaveOccurred(), "Pull")

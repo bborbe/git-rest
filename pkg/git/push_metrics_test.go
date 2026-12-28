@@ -500,65 +500,68 @@ var _ = Describe("Push metrics", func() {
 })
 
 var _ = Describe("Lock attempt counter", func() {
-	It("counts each of the five lock-attempt outcomes with the configured cluster and served branch (AC16)", func() {
-		const cluster = "cluster-attempts"
-		ctx := context.Background()
-		t := GinkgoT()
+	It(
+		"counts each of the five lock-attempt outcomes with the configured cluster and served branch (AC16)",
+		func() {
+			const cluster = "cluster-attempts"
+			ctx := context.Background()
+			t := GinkgoT()
 
-		wonFixture := newPushMetricsFixture(t, cluster, 0)
-		_, err := wonFixture.client.TakeLock(
-			ctx,
-			pushMetricsLockTaskPath,
-			lockTestRequest("lock-won"),
-		)
-		Expect(err).NotTo(HaveOccurred(), "winning TakeLock")
-		_, heldErr := wonFixture.client.TakeLock(
-			ctx,
-			pushMetricsLockTaskPath,
-			lockTestRequest("lock-held"),
-		)
-		var held *git.LockHeldError
-		Expect(errors.As(heldErr, &held)).To(
-			BeTrue(),
-			"second TakeLock: expected *LockHeldError, got %v", heldErr,
-		)
-
-		rejectFixture := newPushMetricsFixture(
-			t,
-			cluster,
-			0,
-			git.WithLockBackoffForTest(func(int) time.Duration { return time.Millisecond }),
-		)
-		pushMetricsRejectAllPushHook(
-			t,
-			rejectFixture.bare,
-			filepath.Join(t.TempDir(), "rejected.log"),
-		)
-		_, err = rejectFixture.client.TakeLock(
-			ctx,
-			pushMetricsLockTaskPath,
-			lockTestRequest("lock-rejected"),
-		)
-		Expect(errors.Is(err, git.ErrLockConflict)).To(
-			BeTrue(),
-			"rejected TakeLock: expected ErrLockConflict, got %v", err,
-		)
-
-		runLostReplyTake(t, cluster)
-
-		branch := wonFixture.branch
-		for _, result := range []string{"won", "rejected", "held", "exhausted", "lost_reply"} {
-			value, ok := gatherCounterValue(
-				t, "git_rest_lock_attempts_total", cluster, branch, result,
+			wonFixture := newPushMetricsFixture(t, cluster, 0)
+			_, err := wonFixture.client.TakeLock(
+				ctx,
+				pushMetricsLockTaskPath,
+				lockTestRequest("lock-won"),
 			)
-			Expect(ok).To(BeTrue(), "result=%s not found", result)
-			Expect(value).To(
-				BeNumerically(">", 0),
-				"result=%s value=%v found=%v, want > 0", result, value, ok,
+			Expect(err).NotTo(HaveOccurred(), "winning TakeLock")
+			_, heldErr := wonFixture.client.TakeLock(
+				ctx,
+				pushMetricsLockTaskPath,
+				lockTestRequest("lock-held"),
 			)
-		}
-		assertLockAttemptSeries(t, cluster, branch)
-	})
+			var held *git.LockHeldError
+			Expect(errors.As(heldErr, &held)).To(
+				BeTrue(),
+				"second TakeLock: expected *LockHeldError, got %v", heldErr,
+			)
+
+			rejectFixture := newPushMetricsFixture(
+				t,
+				cluster,
+				0,
+				git.WithLockBackoffForTest(func(int) time.Duration { return time.Millisecond }),
+			)
+			pushMetricsRejectAllPushHook(
+				t,
+				rejectFixture.bare,
+				filepath.Join(t.TempDir(), "rejected.log"),
+			)
+			_, err = rejectFixture.client.TakeLock(
+				ctx,
+				pushMetricsLockTaskPath,
+				lockTestRequest("lock-rejected"),
+			)
+			Expect(errors.Is(err, git.ErrLockConflict)).To(
+				BeTrue(),
+				"rejected TakeLock: expected ErrLockConflict, got %v", err,
+			)
+
+			runLostReplyTake(t, cluster)
+
+			branch := wonFixture.branch
+			for _, result := range []string{"won", "rejected", "held", "exhausted", "lost_reply"} {
+				value, ok := gatherCounterValue(
+					t, "git_rest_lock_attempts_total", cluster, branch, result,
+				)
+				Expect(ok).To(BeTrue(), "result=%s not found", result)
+				Expect(value).To(
+					BeNumerically(">", 0),
+					"result=%s value=%v found=%v, want > 0", result, value, ok,
+				)
+			}
+			assertLockAttemptSeries(t, cluster, branch)
+		},
+	)
 })
 
 // runLostReplyTake drives the lost_reply outcome with a git shim that lets the

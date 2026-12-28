@@ -382,7 +382,11 @@ var _ = Describe("Lock field conflict resolver", func() {
 			lockResolverGit(dir, "config", "user.email", "test@example.com")
 			lockResolverGit(dir, "config", "user.name", "Test")
 			Expect(
-				os.WriteFile(filepath.Join(dir, "task.md"), []byte("---\ntitle: Base\n---\nbody\n"), 0o600),
+				os.WriteFile(
+					filepath.Join(dir, "task.md"),
+					[]byte("---\ntitle: Base\n---\nbody\n"),
+					0o600,
+				),
 			).To(Succeed())
 			lockResolverGit(dir, "add", "task.md")
 			lockResolverGit(dir, "commit", "-q", "-m", "seed")
@@ -434,55 +438,76 @@ var _ = Describe("Lock field conflict resolver", func() {
 			Expect(stderrors.Is(err, git.ErrConflictResolutionFailed)).To(BeTrue(), "got %v", err)
 		})
 
-		It("fails closed when the remote page does not parse and merged carries lock fields", func() {
-			remote := "---\ntitle: Remote\n: : :\n---\nbody\n"
-			dir := setupStaged(remote, true)
-			_, err := git.ApplyRemoteLockFieldsForTest(ctx, dir, "task.md", oursLockMerged)
-			Expect(stderrors.Is(err, git.ErrConflictResolutionFailed)).To(BeTrue(), "got %v", err)
-		})
+		It(
+			"fails closed when the remote page does not parse and merged carries lock fields",
+			func() {
+				remote := "---\ntitle: Remote\n: : :\n---\nbody\n"
+				dir := setupStaged(remote, true)
+				_, err := git.ApplyRemoteLockFieldsForTest(ctx, dir, "task.md", oursLockMerged)
+				Expect(
+					stderrors.Is(err, git.ErrConflictResolutionFailed),
+				).To(BeTrue(), "got %v", err)
+			},
+		)
 
-		It("keeps merged when the remote page does not parse and neither side shows a lock", func() {
-			remote := "---\ntitle: Remote\n: : :\n---\nbody\n"
-			dir := setupStaged(remote, true)
-			out, err := git.ApplyRemoteLockFieldsForTest(ctx, dir, "task.md", noLockMerged)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(out).To(Equal(noLockMerged))
-		})
+		It(
+			"keeps merged when the remote page does not parse and neither side shows a lock",
+			func() {
+				remote := "---\ntitle: Remote\n: : :\n---\nbody\n"
+				dir := setupStaged(remote, true)
+				out, err := git.ApplyRemoteLockFieldsForTest(ctx, dir, "task.md", noLockMerged)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(out).To(Equal(noLockMerged))
+			},
+		)
 
-		It("fails closed on a read error with merged lock fields and keeps a page without locks", func() {
-			missing := filepath.Join(GinkgoT().TempDir(), "missing")
-			_, err := git.ApplyRemoteLockFieldsForTest(ctx, missing, "task.md", oursLockMerged)
-			Expect(stderrors.Is(err, git.ErrConflictResolutionFailed)).To(BeTrue(), "got %v", err)
-			out, err := git.ApplyRemoteLockFieldsForTest(ctx, missing, "task.md", noLockMerged)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(out).To(Equal(noLockMerged))
-		})
+		It(
+			"fails closed on a read error with merged lock fields and keeps a page without locks",
+			func() {
+				missing := filepath.Join(GinkgoT().TempDir(), "missing")
+				_, err := git.ApplyRemoteLockFieldsForTest(ctx, missing, "task.md", oursLockMerged)
+				Expect(
+					stderrors.Is(err, git.ErrConflictResolutionFailed),
+				).To(BeTrue(), "got %v", err)
+				out, err := git.ApplyRemoteLockFieldsForTest(ctx, missing, "task.md", noLockMerged)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(out).To(Equal(noLockMerged))
+			},
+		)
 
 		It("fails closed when applying the remote lock fields fails", func() {
 			dir := setupStaged(remoteLockedPage, true)
-			_, err := git.ApplyRemoteLockFieldsForTest(ctx, dir, "task.md", "body without frontmatter\n")
+			_, err := git.ApplyRemoteLockFieldsForTest(
+				ctx,
+				dir,
+				"task.md",
+				"body without frontmatter\n",
+			)
 			Expect(stderrors.Is(err, git.ErrConflictResolutionFailed)).To(BeTrue(), "got %v", err)
 		})
 
-		It("keeps today's output for a page without lock fields with lock enabled and disabled", func() {
-			for _, enabled := range []bool{true, false} {
-				workDir, rel, cleanup := setupYAMLConflictRepo(
-					"title: Ours\na: 1\n", "ours body",
-					"title: Theirs\nb: 2\n", "theirs body",
-				)
-				r := git.NewYAMLMergeResolver(
-					workDir,
-					&mocks.FakeMetrics{},
-					git.WithRemoteLockFields(enabled),
-				)
-				Expect(r.Resolve(ctx, []string{rel})).To(Succeed())
-				abs := filepath.Join(workDir, rel)
-				Expect(parseFrontmatterOf(abs)).To(HaveKeyWithValue("title", "Theirs"))
-				Expect(bodyOf(abs)).To(Equal("ours body\n\ntheirs body"))
-				Expect(readResolverLockFields(abs).LockID).To(BeEmpty())
-				cleanup()
-			}
-		})
+		It(
+			"keeps today's output for a page without lock fields with lock enabled and disabled",
+			func() {
+				for _, enabled := range []bool{true, false} {
+					workDir, rel, cleanup := setupYAMLConflictRepo(
+						"title: Ours\na: 1\n", "ours body",
+						"title: Theirs\nb: 2\n", "theirs body",
+					)
+					r := git.NewYAMLMergeResolver(
+						workDir,
+						&mocks.FakeMetrics{},
+						git.WithRemoteLockFields(enabled),
+					)
+					Expect(r.Resolve(ctx, []string{rel})).To(Succeed())
+					abs := filepath.Join(workDir, rel)
+					Expect(parseFrontmatterOf(abs)).To(HaveKeyWithValue("title", "Theirs"))
+					Expect(bodyOf(abs)).To(Equal("ours body\n\ntheirs body"))
+					Expect(readResolverLockFields(abs).LockID).To(BeEmpty())
+					cleanup()
+				}
+			},
+		)
 
 		It("fails closed in the vault-api resolver when the remote page does not parse", func() {
 			theirsFM := "title: Theirs\nlock_id: \"remote-lock\"\n: : :\n"
@@ -509,29 +534,35 @@ var _ = Describe("Lock field conflict resolver", func() {
 			Expect(fallback.ResolveCallCount()).To(Equal(0))
 		})
 
-		It("keeps vault-api output for a page without lock fields with lock enabled and disabled", func() {
-			merged := "---\ntitle: Merged\n---\nbody\n"
-			for _, enabled := range []bool{true, false} {
-				workDir, rel, cleanup := setupYAMLConflictRepo(
-					"title: Ours\na: 1\n", "ours body",
-					"title: Theirs\nb: 2\n", "theirs body",
-				)
-				client := &mocks.FakeVaultAPIMergeClient{}
-				client.MergeReturns(git.VaultAPIMergeResult{Result: "merged", Content: merged}, nil)
-				fallback := &mocks.FakeConflictResolver{}
-				r := git.NewVaultAPIMergeResolver(
-					workDir,
-					client,
-					fallback,
-					&mocks.FakeMetrics{},
-					git.WithRemoteLockFields(enabled),
-				)
-				Expect(r.Resolve(ctx, []string{rel})).To(Succeed())
-				raw, err := os.ReadFile(filepath.Join(workDir, rel))
-				Expect(err).NotTo(HaveOccurred())
-				Expect(string(raw)).To(Equal(merged))
-				cleanup()
-			}
-		})
+		It(
+			"keeps vault-api output for a page without lock fields with lock enabled and disabled",
+			func() {
+				merged := "---\ntitle: Merged\n---\nbody\n"
+				for _, enabled := range []bool{true, false} {
+					workDir, rel, cleanup := setupYAMLConflictRepo(
+						"title: Ours\na: 1\n", "ours body",
+						"title: Theirs\nb: 2\n", "theirs body",
+					)
+					client := &mocks.FakeVaultAPIMergeClient{}
+					client.MergeReturns(
+						git.VaultAPIMergeResult{Result: "merged", Content: merged},
+						nil,
+					)
+					fallback := &mocks.FakeConflictResolver{}
+					r := git.NewVaultAPIMergeResolver(
+						workDir,
+						client,
+						fallback,
+						&mocks.FakeMetrics{},
+						git.WithRemoteLockFields(enabled),
+					)
+					Expect(r.Resolve(ctx, []string{rel})).To(Succeed())
+					raw, err := os.ReadFile(filepath.Join(workDir, rel))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(string(raw)).To(Equal(merged))
+					cleanup()
+				}
+			},
+		)
 	})
 })

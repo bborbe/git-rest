@@ -1143,8 +1143,9 @@ func (g *git) TakeLock(ctx context.Context, path string, request LockRequest) (L
 }
 
 // takeLockAttempts runs the bounded take attempt loop. The repository mutex is
-// held only for one attempt; the backoff sleep between attempts happens
-// outside it, and now is re-read at the start of every attempt.
+// held only for one attempt's local work (the fetch and commit construction),
+// not across the push; the backoff sleep between attempts happens outside it,
+// and now is re-read at the start of every attempt.
 func (g *git) takeLockAttempts(
 	ctx context.Context,
 	branch, path string,
@@ -1171,8 +1172,18 @@ func (g *git) takeLockAttempts(
 	return LockResult{}, errors.Wrap(ctx, ErrLockConflict, "lock attempts exhausted")
 }
 
-// takeLockAttemptLocked acquires the repository mutex for one attempt and
-// releases it when the attempt returns.
+// lockPrepared is the local work of one lock attempt: the commit built on the
+// fetched head and the task file's status and phase at that head.
+type lockPrepared struct {
+	commit string
+	status string
+	phase  string
+}
+
+// takeLockAttemptLocked runs one take attempt. The repository mutex is held
+// only for the local work (the fetch, the blocker check and the commit
+// construction) and is released before the push, so a waiting flush, pull or
+// ordinary write acquires it while the push is in flight.
 func (g *git) takeLockAttemptLocked(
 	ctx context.Context,
 	branch, path string,
@@ -1183,7 +1194,6 @@ func (g *git) takeLockAttemptLocked(
 	if err != nil {
 		return LockResult{}, false, errors.Wrap(ctx, err, "take lock repository lock")
 	}
-	defer g.mu.Unlock()
 	if contended {
 		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
 	}
@@ -1193,41 +1203,68 @@ func (g *git) takeLockAttemptLocked(
 	now := g.now()
 	validUntil, parseErr := time.Parse(time.RFC3339, request.LockValidUntil)
 	if parseErr != nil || !validUntil.After(now) {
+		g.mu.Unlock()
 		return LockResult{}, false, errors.Wrap(ctx, ErrLockConflict, "lock_valid_until has passed")
 	}
-	return g.takeLockAttempt(ctx, branch, path, request, attempt, now)
+	result, prepared, proceed, prepareErr := g.takeLockPrepareLocked(
+		ctx,
+		branch,
+		path,
+		request,
+		now,
+	)
+	g.mu.Unlock()
+	if prepareErr != nil || !proceed {
+		return result, false, prepareErr
+	}
+	out, pushErr := g.pushLockCommit(ctx, branch, prepared.commit)
+	if pushErr == nil {
+		// recordRemoteHead takes remoteHeadMu; no repository mutex is held across the push.
+		g.recordRemoteHead(prepared.commit)
+		g.recordLockOutcome(ctx, lockResultWon)
+		return LockResult{
+			LockID:         request.LockID,
+			LockValidUntil: request.LockValidUntil,
+			Status:         prepared.status,
+			Phase:          prepared.phase,
+			HeadSHA:        prepared.commit,
+		}, false, nil
+	}
+	return g.resolveTakePushFailure(ctx, branch, path, request, attempt, out, pushErr)
 }
 
-// takeLockAttempt performs one fetch-check-commit-push attempt. The boolean
-// result reports whether the caller should retry with a fresh fetch.
-func (g *git) takeLockAttempt(
+// takeLockPrepareLocked performs one take attempt's local work under the
+// repository mutex: fetch the served branch, read and check the task file,
+// check the blockers, and build the lock commit on the fetched head. It returns
+// proceed=false with a terminal result when the attempt needs no push (an
+// idempotent repeat or a blocking lock). The caller holds the repository mutex.
+func (g *git) takeLockPrepareLocked(
 	ctx context.Context,
 	branch, path string,
 	request LockRequest,
-	attempt int,
 	now time.Time,
-) (LockResult, bool, error) {
+) (LockResult, lockPrepared, bool, error) {
 	head, err := g.fetchServedBranch(ctx, branch)
 	if err != nil {
-		return LockResult{}, false, err
+		return LockResult{}, lockPrepared{}, false, err
 	}
 	content, err := g.showFileAt(ctx, head, path)
 	if err != nil {
-		return LockResult{}, false, err
+		return LockResult{}, lockPrepared{}, false, err
 	}
 	fields, hasFM, err := parseLockFields(content)
 	if err != nil {
-		return LockResult{}, false, errors.Wrap(ctx, err, "parse lock fields")
+		return LockResult{}, lockPrepared{}, false, errors.Wrap(ctx, err, "parse lock fields")
 	}
 	if !hasFM {
-		return LockResult{}, false, errors.Wrap(
+		return LockResult{}, lockPrepared{}, false, errors.Wrap(
 			ctx,
 			ErrMissingFrontmatter,
 			"task file has no frontmatter",
 		)
 	}
 	if simple, _ := lockGuardSimpleForm(content); !simple {
-		return LockResult{}, false, errors.Wrapf(
+		return LockResult{}, lockPrepared{}, false, errors.Wrapf(
 			ctx,
 			ErrLockFieldsReadonly,
 			"lock fields on %s are not in simple form",
@@ -1236,7 +1273,7 @@ func (g *git) takeLockAttempt(
 	}
 	result, proceed, err := g.checkTakeBlockers(ctx, head, path, fields, request, now)
 	if err != nil || !proceed {
-		return result, false, err
+		return result, lockPrepared{}, false, err
 	}
 	intended := LockFields{
 		LockCluster:    request.LockCluster,
@@ -1247,28 +1284,20 @@ func (g *git) takeLockAttempt(
 	}
 	newContent, err := withLockFields(content, intended)
 	if err != nil {
-		return LockResult{}, false, errors.Wrap(ctx, err, "apply lock fields")
+		return LockResult{}, lockPrepared{}, false, errors.Wrap(ctx, err, "apply lock fields")
 	}
 	if err := verifyLockRewrite(ctx, content, newContent, &intended); err != nil {
-		return LockResult{}, false, err
+		return LockResult{}, lockPrepared{}, false, err
 	}
 	commit, err := g.commitOnHead(ctx, head, path, newContent, "git-rest: lock "+path)
 	if err != nil {
-		return LockResult{}, false, err
+		return LockResult{}, lockPrepared{}, false, err
 	}
-	out, pushErr := g.pushLockCommit(ctx, branch, commit)
-	if pushErr == nil {
-		g.recordRemoteHead(commit)
-		g.recordLockOutcome(ctx, lockResultWon)
-		return LockResult{
-			LockID:         request.LockID,
-			LockValidUntil: request.LockValidUntil,
-			Status:         fields.Status,
-			Phase:          fields.Phase,
-			HeadSHA:        commit,
-		}, false, nil
-	}
-	return g.resolveTakePushFailure(ctx, branch, path, request, attempt, out, pushErr)
+	return LockResult{}, lockPrepared{
+		commit: commit,
+		status: fields.Status,
+		phase:  fields.Phase,
+	}, true, nil
 }
 
 // checkTakeBlockers checks the task file's own lock and the live folder's locks.
@@ -1384,6 +1413,10 @@ func (g *git) resolveLostLockReply(
 	branch, path string,
 	request LockRequest,
 ) (LockResult, bool, error) {
+	if _, err := g.lockPriorityWithContextContended(ctx); err != nil {
+		return LockResult{}, false, errors.Wrap(ctx, err, "lock lost-reply repository lock")
+	}
+	defer g.mu.Unlock()
 	head, err := g.fetchServedBranch(ctx, branch)
 	if err != nil {
 		return LockResult{}, false, err
@@ -1471,7 +1504,8 @@ func (g *git) ReleaseLock(
 }
 
 // releaseLockAttempts runs the bounded release attempt loop. The repository
-// mutex is held only for one attempt; the backoff sleep between attempts
+// mutex is held only for one attempt's local work (the fetch and commit
+// construction), not across the push; the backoff sleep between attempts
 // happens outside it.
 func (g *git) releaseLockAttempts(
 	ctx context.Context,
@@ -1497,8 +1531,10 @@ func (g *git) releaseLockAttempts(
 	return LockReleaseResult{}, errors.Wrap(ctx, ErrLockConflict, "release attempts exhausted")
 }
 
-// releaseLockAttemptLocked acquires the repository mutex for one release
-// attempt and releases it when the attempt returns.
+// releaseLockAttemptLocked runs one release attempt. The repository mutex is
+// held only for the local work (the fetch, the lock-id check and the commit
+// construction) and is released before the push, so a waiting flush, pull or
+// ordinary write acquires it while the push is in flight.
 func (g *git) releaseLockAttemptLocked(
 	ctx context.Context,
 	branch, path, lockID string,
@@ -1508,58 +1544,18 @@ func (g *git) releaseLockAttemptLocked(
 	if err != nil {
 		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "release lock repository lock")
 	}
-	defer g.mu.Unlock()
 	if contended {
 		slog.InfoContext(ctx, "lock re-check after merge", "path", path)
 	}
-	return g.releaseLockAttempt(ctx, branch, path, lockID, attempt)
-}
-
-// releaseLockAttempt performs one fetch-check-commit-push release attempt.
-func (g *git) releaseLockAttempt(
-	ctx context.Context,
-	branch, path, lockID string,
-	attempt int,
-) (LockReleaseResult, bool, error) {
-	head, err := g.fetchServedBranch(ctx, branch)
-	if err != nil {
-		return LockReleaseResult{}, false, err
+	prepared, prepareErr := g.releaseLockPrepareLocked(ctx, branch, path, lockID)
+	g.mu.Unlock()
+	if prepareErr != nil {
+		return LockReleaseResult{}, false, prepareErr
 	}
-	content, err := g.showFileAt(ctx, head, path)
-	if err != nil {
-		return LockReleaseResult{}, false, err
-	}
-	fields, hasFM, err := parseLockFields(content)
-	if err != nil {
-		return LockReleaseResult{}, false, errors.Wrap(ctx, err, "parse lock fields")
-	}
-	if !hasFM || fields.LockID != lockID {
-		return LockReleaseResult{}, false, errors.Wrap(
-			ctx,
-			ErrLockIDMismatch,
-			"lock id mismatch",
-		)
-	}
-	if simple, _ := lockGuardSimpleForm(content); !simple {
-		return LockReleaseResult{}, false, errors.Wrapf(
-			ctx,
-			ErrLockFieldsReadonly,
-			"lock fields on %s are not in simple form",
-			path,
-		)
-	}
-	newContent, err := rewriteReleasedContent(ctx, content)
-	if err != nil {
-		return LockReleaseResult{}, false, err
-	}
-	commit, err := g.commitOnHead(ctx, head, path, newContent, "git-rest: release "+path)
-	if err != nil {
-		return LockReleaseResult{}, false, err
-	}
-	out, pushErr := g.pushLockCommit(ctx, branch, commit)
+	out, pushErr := g.pushLockCommit(ctx, branch, prepared.commit)
 	if pushErr == nil {
-		g.recordRemoteHead(commit)
-		return LockReleaseResult{HeadSHA: commit}, false, nil
+		g.recordRemoteHead(prepared.commit)
+		return LockReleaseResult{HeadSHA: prepared.commit}, false, nil
 	}
 	if isDefiniteLockPushRejection(string(out)) {
 		slog.WarnContext(
@@ -1599,12 +1595,62 @@ func (g *git) releaseLockAttempt(
 	return g.resolveLostReleaseReply(ctx, branch, path, lockID)
 }
 
+// releaseLockPrepareLocked performs one release attempt's local work under the
+// repository mutex: fetch the served branch, validate the lock id and simple
+// form, rewrite the content without the lock fields, and build the release
+// commit on the fetched head. The caller holds the repository mutex.
+func (g *git) releaseLockPrepareLocked(
+	ctx context.Context,
+	branch, path, lockID string,
+) (lockPrepared, error) {
+	head, err := g.fetchServedBranch(ctx, branch)
+	if err != nil {
+		return lockPrepared{}, err
+	}
+	content, err := g.showFileAt(ctx, head, path)
+	if err != nil {
+		return lockPrepared{}, err
+	}
+	fields, hasFM, err := parseLockFields(content)
+	if err != nil {
+		return lockPrepared{}, errors.Wrap(ctx, err, "parse lock fields")
+	}
+	if !hasFM || fields.LockID != lockID {
+		return lockPrepared{}, errors.Wrap(ctx, ErrLockIDMismatch, "lock id mismatch")
+	}
+	if simple, _ := lockGuardSimpleForm(content); !simple {
+		return lockPrepared{}, errors.Wrapf(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock fields on %s are not in simple form",
+			path,
+		)
+	}
+	newContent, err := rewriteReleasedContent(ctx, content)
+	if err != nil {
+		return lockPrepared{}, err
+	}
+	commit, err := g.commitOnHead(ctx, head, path, newContent, "git-rest: release "+path)
+	if err != nil {
+		return lockPrepared{}, err
+	}
+	return lockPrepared{commit: commit}, nil
+}
+
 // resolveLostReleaseReply fetches the served branch and decides whether the
 // release landed.
 func (g *git) resolveLostReleaseReply(
 	ctx context.Context,
 	branch, path, lockID string,
 ) (LockReleaseResult, bool, error) {
+	if _, err := g.lockPriorityWithContextContended(ctx); err != nil {
+		return LockReleaseResult{}, false, errors.Wrap(
+			ctx,
+			err,
+			"release lock lost-reply repository lock",
+		)
+	}
+	defer g.mu.Unlock()
 	head, err := g.fetchServedBranch(ctx, branch)
 	if err != nil {
 		return LockReleaseResult{}, false, err

@@ -97,10 +97,12 @@ var _ = Describe("Lock guard", func() {
 				lockedGuardFixture, guardOtherLockID, guardLockedTask),
 			Entry("remove lock fields from a locked file",
 				lockedGuardFixture, guardBaseContent, guardLockedTask),
-			Entry("set an unknown lock_* field on an unlocked file",
+			Entry(
+				"set an unknown lock_* field on an unlocked file",
 				func(t ginkgoTestT) (string, string, git.Git) { return newLockFixture(t) },
 				"---\ntitle: Task One\nstatus: in_progress\nphase: execution\nlock_extra: \"x\"\n---\n# Task\n\nbody\n",
-				guardBaseContent),
+				guardBaseContent,
+			),
 		)
 
 		It("refuses a lock change relative to the remote after take", func() {
@@ -199,31 +201,40 @@ var _ = Describe("Lock guard", func() {
 			Expect(string(got)).To(Equal(guardLockedTask))
 		})
 
-		It("refuses removing lock fields when disk is unreadable and the remote head is unknown", func() {
-			t := GinkgoT()
-			_, clone, client := lockedGuardFixture(t)
-			makeDiskUnreadable(t, clone)
-			forgetRemoteHead(t, clone)
-			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
-			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
-		})
+		It(
+			"refuses removing lock fields when disk is unreadable and the remote head is unknown",
+			func() {
+				t := GinkgoT()
+				_, clone, client := lockedGuardFixture(t)
+				makeDiskUnreadable(t, clone)
+				forgetRemoteHead(t, clone)
+				err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+				Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			},
+		)
 
-		It("refuses removing lock fields when disk is unreadable and the remote copy carries them", func() {
-			t := GinkgoT()
-			_, clone, client := lockedGuardFixture(t)
-			makeDiskUnreadable(t, clone)
-			err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
-			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
-		})
+		It(
+			"refuses removing lock fields when disk is unreadable and the remote copy carries them",
+			func() {
+				t := GinkgoT()
+				_, clone, client := lockedGuardFixture(t)
+				makeDiskUnreadable(t, clone)
+				err := client.WriteFile(ctx, guardTaskPath, []byte(guardBaseContent))
+				Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			},
+		)
 
-		It("refuses setting lock fields when disk is unreadable and the remote head is unknown", func() {
-			t := GinkgoT()
-			_, clone, client := newLockFixture(t)
-			makeDiskUnreadable(t, clone)
-			forgetRemoteHead(t, clone)
-			err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask))
-			Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
-		})
+		It(
+			"refuses setting lock fields when disk is unreadable and the remote head is unknown",
+			func() {
+				t := GinkgoT()
+				_, clone, client := newLockFixture(t)
+				makeDiskUnreadable(t, clone)
+				forgetRemoteHead(t, clone)
+				err := client.WriteFile(ctx, guardTaskPath, []byte(guardLockedTask))
+				Expect(errors.Is(err, git.ErrLockFieldsReadonly)).To(BeTrue(), "got %v", err)
+			},
+		)
 
 		It("accepts a write with remote-head lock fields when disk is unreadable", func() {
 			t := GinkgoT()
@@ -240,14 +251,17 @@ var _ = Describe("Lock guard", func() {
 			).To(Succeed())
 		})
 
-		It("accepts a non-lock write on a page without lock fields when the remote head is unknown", func() {
-			t := GinkgoT()
-			_, clone, client := newLockFixture(t)
-			forgetRemoteHead(t, clone)
-			incoming := strings.Replace(guardBaseContent, "body", "body changed", 1)
-			Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
-			Expect(string(readGuardTask(t, clone))).To(Equal(incoming))
-		})
+		It(
+			"accepts a non-lock write on a page without lock fields when the remote head is unknown",
+			func() {
+				t := GinkgoT()
+				_, clone, client := newLockFixture(t)
+				forgetRemoteHead(t, clone)
+				incoming := strings.Replace(guardBaseContent, "body", "body changed", 1)
+				Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
+				Expect(string(readGuardTask(t, clone))).To(Equal(incoming))
+			},
+		)
 
 		It("accepts creating a page without lock fields before any fetch", func() {
 			t := GinkgoT()
@@ -310,17 +324,23 @@ var _ = Describe("Lock guard", func() {
 			Expect(accepts(changed, broken)).To(BeFalse())
 		})
 
-		It("accepts a broken page rewrite when the raw lock block and reader result are equal", func() {
-			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
-			rewritten := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody changed\n"
-			Expect(accepts(rewritten, broken)).To(BeTrue())
-		})
+		It(
+			"accepts a broken page rewrite when the raw lock block and reader result are equal",
+			func() {
+				broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+				rewritten := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody changed\n"
+				Expect(accepts(rewritten, broken)).To(BeTrue())
+			},
+		)
 
-		It("accepts a repair of a broken page when the raw lock block and reader result stay equal", func() {
-			broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
-			repaired := "---\ntitle: Task One\nlock_id: \"x\"\n---\n# Task\n\nbody\n"
-			Expect(accepts(repaired, broken)).To(BeTrue())
-		})
+		It(
+			"accepts a repair of a broken page when the raw lock block and reader result stay equal",
+			func() {
+				broken := "---\ntitle: Task One\nlock_id: \"x\"\n: : :\n---\n# Task\n\nbody\n"
+				repaired := "---\ntitle: Task One\nlock_id: \"x\"\n---\n# Task\n\nbody\n"
+				Expect(accepts(repaired, broken)).To(BeTrue())
+			},
+		)
 
 		It("refuses a duplicate lock key", func() {
 			dup := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
@@ -342,12 +362,15 @@ var _ = Describe("Lock guard", func() {
 			Expect(accepts(injected, guardLockedTask)).To(BeFalse())
 		})
 
-		It("refuses an explicit key spelling injected before an unchanged plain lock field", func() {
-			injected := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
-				"? lock_id\n: \"evil\"\n" + guardLockFields +
-				"---\n# Task\n\nbody\n"
-			Expect(accepts(injected, guardLockedTask)).To(BeFalse())
-		})
+		It(
+			"refuses an explicit key spelling injected before an unchanged plain lock field",
+			func() {
+				injected := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
+					"? lock_id\n: \"evil\"\n" + guardLockFields +
+					"---\n# Task\n\nbody\n"
+				Expect(accepts(injected, guardLockedTask)).To(BeFalse())
+			},
+		)
 
 		It("refuses an escaped or explicit lock key spelling on its own", func() {
 			plain := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
@@ -363,14 +386,22 @@ var _ = Describe("Lock guard", func() {
 			Expect(accepts(explicit, explicit)).To(BeTrue())
 		})
 
-		It("refuses a decoded lock key change on a non-simple page with an identical raw block", func() {
-			base := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody\n"
-			injected := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n" +
-				"\"lock\\u005fid\": \"lock-1\"\n---\nbody\n"
-			Expect(accepts(injected, base)).To(BeFalse())
-			Expect(accepts("---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody changed\n", base)).
-				To(BeTrue())
-		})
+		It(
+			"refuses a decoded lock key change on a non-simple page with an identical raw block",
+			func() {
+				base := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody\n"
+				injected := "---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n" +
+					"\"lock\\u005fid\": \"lock-1\"\n---\nbody\n"
+				Expect(accepts(injected, base)).To(BeFalse())
+				Expect(
+					accepts(
+						"---\ntitle: Task One\nv: &v \"lock-1\"\nlock_id: *v\n---\nbody changed\n",
+						base,
+					),
+				).
+					To(BeTrue())
+			},
+		)
 
 		It("accepts an unchanged unknown lock scalar and refuses a changed one", func() {
 			disk := "---\ntitle: Task One\n" + guardLockFields + "lock_extra: \"x\"\n---\n# Task\n\nbody\n"

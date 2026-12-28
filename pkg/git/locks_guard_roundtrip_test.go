@@ -87,7 +87,8 @@ func controllerWriter(content string) (string, error) {
 }
 
 var _ = Describe("Lock guard round trip through the other frontmatter writers", func() {
-	DescribeTable("a file as git-rest writes it is accepted after the writer's harmless change",
+	DescribeTable(
+		"a file as git-rest writes it is accepted after the writer's harmless change",
 		func(writer func(string) (string, error), validUntil string, quoted bool) {
 			original := roundTripLockedFile(validUntil, quoted)
 			transformed, err := writer(original)
@@ -97,31 +98,71 @@ var _ = Describe("Lock guard round trip through the other frontmatter writers", 
 		},
 		Entry("vault-api, quoted no fraction", vaultAPIWriter, "2099-01-01T00:00:00Z", true),
 		Entry("vault-api, quoted fraction", vaultAPIWriter, "2099-01-01T00:00:00.123456Z", true),
-		Entry("vault-api, quoted fraction trailing zeros", vaultAPIWriter, "2099-01-01T00:00:00.120000Z", true),
+		Entry(
+			"vault-api, quoted fraction trailing zeros",
+			vaultAPIWriter,
+			"2099-01-01T00:00:00.120000Z",
+			true,
+		),
 		Entry("vault-api, quoted offset +00:00", vaultAPIWriter, "2099-01-01T00:00:00+00:00", true),
 		Entry("vault-api, quoted offset +01:00", vaultAPIWriter, "2099-01-01T01:00:00+01:00", true),
 		Entry("vault-api, unquoted no fraction", vaultAPIWriter, "2099-01-01T00:00:00Z", false),
 		Entry("vault-api, unquoted fraction", vaultAPIWriter, "2099-01-01T00:00:00.123456Z", false),
-		Entry("vault-api, unquoted offset +00:00", vaultAPIWriter, "2099-01-01T00:00:00+00:00", false),
+		Entry(
+			"vault-api, unquoted offset +00:00",
+			vaultAPIWriter,
+			"2099-01-01T00:00:00+00:00",
+			false,
+		),
 		Entry("controller, quoted no fraction", controllerWriter, "2099-01-01T00:00:00Z", true),
 		Entry("controller, quoted fraction", controllerWriter, "2099-01-01T00:00:00.123456Z", true),
-		Entry("controller, quoted fraction trailing zeros", controllerWriter, "2099-01-01T00:00:00.120000Z", true),
-		Entry("controller, quoted offset +00:00", controllerWriter, "2099-01-01T00:00:00+00:00", true),
-		Entry("controller, quoted offset +01:00", controllerWriter, "2099-01-01T01:00:00+01:00", true),
+		Entry(
+			"controller, quoted fraction trailing zeros",
+			controllerWriter,
+			"2099-01-01T00:00:00.120000Z",
+			true,
+		),
+		Entry(
+			"controller, quoted offset +00:00",
+			controllerWriter,
+			"2099-01-01T00:00:00+00:00",
+			true,
+		),
+		Entry(
+			"controller, quoted offset +01:00",
+			controllerWriter,
+			"2099-01-01T01:00:00+01:00",
+			true,
+		),
 		Entry("controller, unquoted no fraction", controllerWriter, "2099-01-01T00:00:00Z", false),
-		Entry("controller, unquoted fraction", controllerWriter, "2099-01-01T00:00:00.123456Z", false),
-		Entry("controller, unquoted offset +01:00", controllerWriter, "2099-01-01T01:00:00+01:00", false),
+		Entry(
+			"controller, unquoted fraction",
+			controllerWriter,
+			"2099-01-01T00:00:00.123456Z",
+			false,
+		),
+		Entry(
+			"controller, unquoted offset +01:00",
+			controllerWriter,
+			"2099-01-01T01:00:00+01:00",
+			false,
+		),
 	)
 
-	It("documents the unquoted cases the controller normalises (refused: the reader value changed)", func() {
-		// git-rest always quotes lock scalars, so these can only come from a
-		// hand or other-tool edit; when the controller rewrites the unquoted
-		// timestamp in a different text, the guard refuses (fail closed).
-		for _, validUntil := range []string{"2099-01-01T00:00:00.120000Z", "2099-01-01T00:00:00+00:00"} {
-			original := roundTripLockedFile(validUntil, false)
-			transformed, err := controllerWriter(original)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(git.LockGuardAcceptsForTest([]byte(transformed), []byte(original))).To(BeFalse())
-		}
-	})
+	It(
+		"documents the unquoted cases the controller normalises (refused: the reader value changed)",
+		func() {
+			// git-rest always quotes lock scalars, so these can only come from a
+			// hand or other-tool edit; when the controller rewrites the unquoted
+			// timestamp in a different text, the guard refuses (fail closed).
+			for _, validUntil := range []string{"2099-01-01T00:00:00.120000Z", "2099-01-01T00:00:00+00:00"} {
+				original := roundTripLockedFile(validUntil, false)
+				transformed, err := controllerWriter(original)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(
+					git.LockGuardAcceptsForTest([]byte(transformed), []byte(original)),
+				).To(BeFalse())
+			}
+		},
+	)
 })
