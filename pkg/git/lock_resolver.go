@@ -199,7 +199,7 @@ func gitStagePresent(ctx context.Context, repoPath string, stage int, path strin
 // both sides' lines, and either side's lock field counts.
 func contentCarriesLockField(content string) bool {
 	for _, line := range strings.Split(content, "\n") {
-		if _, ok := lockFieldKeyOf(line); ok {
+		if key, ok := lockFieldKeyOf(line); ok && key != "" {
 			return true
 		}
 	}
