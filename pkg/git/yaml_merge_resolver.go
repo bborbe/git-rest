@@ -790,12 +790,12 @@ func parseScalarSide(
 	return ours, theirs, true
 }
 
-// withoutLockEntries returns entries without the lock_* keys and reports
-// whether any lock_* key was present.
+// withoutLockEntries returns entries without the five lock fields and reports
+// whether any of them was present.
 func withoutLockEntries(entries []scalarKeyEntry, hadLock bool) ([]scalarKeyEntry, bool) {
 	kept := make([]scalarKeyEntry, 0, len(entries))
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.key, "lock_") {
+		if isKnownLockFieldKey(entry.key) {
 			hadLock = true
 			continue
 		}
