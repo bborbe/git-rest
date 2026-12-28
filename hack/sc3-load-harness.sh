@@ -49,14 +49,16 @@ KEEP_WORKDIR="${KEEP_WORKDIR:-0}"
 
 # parse_duration converts Ns / Nm / Nh (plain seconds also accepted) to seconds.
 parse_duration() {
-	local value="$1"
+	local value="$1" digits unit
 	case "${value}" in
-	*h) echo $(( ${value%h} * 3600 )) ;;
-	*m) echo $(( ${value%m} * 60 )) ;;
-	*s) echo $(( ${value%s} )) ;;
-	*[!0-9]*) die "DURATION must be Ns, Nm or Nh (got '${value}')" ;;
-	*) echo "${value}" ;;
+	*h) unit=3600; digits="${value%h}" ;;
+	*m) unit=60; digits="${value%m}" ;;
+	*s) unit=1; digits="${value%s}" ;;
+	*) unit=1; digits="${value}" ;;
 	esac
+	printf '%s' "${digits}" | grep -Eq '^[0-9]+$' ||
+		die "DURATION must be Ns, Nm or Nh (got '${value}')"
+	echo $(( digits * unit ))
 }
 DURATION_SECONDS="$(parse_duration "${DURATION}")"
 [ "${DURATION_SECONDS}" -ge 60 ] || die "DURATION must be at least 60s (got '${DURATION}')"
@@ -160,6 +162,7 @@ git -C "${work}" config user.name sc3-load-harness
 
 # --- boot the server ---------------------------------------------------------
 "${bin}" \
+	-v=1 \
 	--repo="${work}" \
 	--listen="127.0.0.1:${port}" \
 	--git-user-name=sc3-load-harness \
@@ -209,7 +212,8 @@ post_lock() {
 	code="$(curl -sS -m 400 -o /dev/null -w '%{http_code}' \
 		-X POST "${base_url}/api/v1/locks/${path}" \
 		-H 'Content-Type: application/json' \
-		-d "$(lock_body "${lock_id}" "${keys}")" 2>/dev/null || echo '000')"
+		-d "$(lock_body "${lock_id}" "${keys}")" 2>/dev/null)" || code='000'
+	[ -n "${code}" ] || code='000'
 	echo "$(date +%s) ${path} ${lock_id} ${code}" >>"${posts_log}"
 }
 
@@ -217,7 +221,9 @@ post_lock() {
 delete_lock() {
 	local path="$1" lock_id="$2" code
 	code="$(curl -sS -m 400 -o /dev/null -w '%{http_code}' \
-		-X DELETE "${base_url}/api/v1/locks/${path}?lock_id=${lock_id}" 2>/dev/null || echo '000')"
+		-X DELETE "${base_url}/api/v1/locks/${path}?lock_id=${lock_id}" 2>/dev/null)" ||
+		code='000'
+	[ -n "${code}" ] || code='000'
 	echo "$(date +%s) ${path} ${lock_id} release ${code}" >>"${posts_log}"
 }
 
@@ -293,7 +299,8 @@ wait_lock_state tasks/held.md held-1 240 || die "held lock did not land; server 
 		code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' \
 			-X POST "${base_url}/api/v1/locks/tasks/held.md" \
 			-H 'Content-Type: application/json' \
-			-d "$(lock_body "probe-${n}-$(date +%s)" '"held"')" 2>/dev/null || echo '000')"
+			-d "$(lock_body "probe-${n}-$(date +%s)" '"held"')" 2>/dev/null)" || code='000'
+		[ -n "${code}" ] || code='000'
 		echo "$(date +%s) ${code}" >>"${probes_log}"
 		sleep "${PROBE_INTERVAL}"
 	done
@@ -343,7 +350,8 @@ posts_total=$(( $(wc -l <"${posts_log}" | tr -d ' ') + $(wc -l <"${probes_log}" 
 probes_total="$(wc -l <"${probes_log}" | tr -d ' ')"
 probes_409="$(grep -c ' 409$' "${probes_log}" || true)"
 rate_per_10min="$(awk -v n="${posts_total}" -v s="${elapsed}" 'BEGIN { if (s > 0) printf "%.1f", n * 600 / s; else print "0" }')"
-push_succeeded="$(grep -c 'git-rest: push succeeded' "${server_log}" || true)"
+push_succeeded="$(grep -c 'git-rest: push succeeded operation=' "${server_log}" || true)"
+push_retried="$(grep -c 'git-rest: push succeeded after retry' "${server_log}" || true)"
 flushed_ok="$(flushed_ok_count)"
 pull_skipped="$(grep -c 'pull skipped: flush still running at pull deadline' "${server_log}" || true)"
 fetch_first="$(grep -c 'fetch first' "${server_log}" || true)"
@@ -362,7 +370,7 @@ function gosec(d,   t, v) {
 	}
 	return t
 }
-/git-rest: push succeeded/ {
+/git-rest: push succeeded operation=/ {
 	if (match($0, /duration=[^ ]+/)) {
 		s = gosec(substr($0, RSTART + 9, RLENGTH - 9))
 		if (s > max) max = s
@@ -385,10 +393,10 @@ awk -v m="${max_push_seconds}" -v want="${SLOW_PUSH_SECONDS}" 'BEGIN { exit !(m 
 
 echo "=== SC3 load harness summary ==="
 echo "duration: ${elapsed}s (requested ${DURATION_SECONDS}s)"
-echo "lock POSTs: ${posts_total} (${rate_per_10min} per 10 min)"
+echo "POST /api/v1/locks: ${posts_total} (${rate_per_10min} per 10 min)"
 echo "held-lock probes: ${probes_total} (${probes_409} x 409 lock held)"
 echo "cycles: ${cycles} (takes landed ${take_ok}, releases landed ${release_ok}, flush misses ${flush_misses})"
-echo "push succeeded: ${push_succeeded} (slowest push ${max_push_seconds}s)"
+echo "push succeeded: ${push_succeeded} (retried: ${push_retried}; slowest push ${max_push_seconds}s)"
 echo "flushed pending writes (push=ok): ${flushed_ok}"
 echo "lock push rejected: ${lock_rejected} (release push rejected: ${release_rejected})"
 echo "pull skipped: flush still running at pull deadline: ${pull_skipped}"
