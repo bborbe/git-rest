@@ -2758,6 +2758,7 @@ func (g *git) quarantinedRestoredContent(
 		filepath.Join(g.repoPath, path),
 	) // #nosec G304 -- path is conflict-reported, validated above
 	if conflictedErr != nil {
+		g.metrics.IncResolverFailure(quarantineFailureIO)
 		return "", false, errors.Wrapf(
 			ctx,
 			ErrConflictResolutionFailed,

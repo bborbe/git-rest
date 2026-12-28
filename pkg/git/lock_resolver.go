@@ -194,12 +194,19 @@ func gitStagePresent(ctx context.Context, repoPath string, stage int, path strin
 }
 
 // contentCarriesLockField reports whether content carries one of the five lock
-// fields on any line, without requiring parseable frontmatter or absent
-// conflict markers — the conflicted working file carries "<<<<<<<" markers and
-// both sides' lines, and either side's lock field counts.
+// fields, without requiring parseable frontmatter or absent conflict markers —
+// the conflicted working file carries "<<<<<<<" markers and both sides' lines,
+// and either side's lock field counts. When content has a frontmatter block
+// only that block is scanned, so column-0 body text shaped like a lock field
+// does not count; without one the whole content is scanned.
 func contentCarriesLockField(content string) bool {
-	for _, line := range strings.Split(content, "\n") {
-		if key, ok := lockFieldKeyOf(line); ok && key != "" {
+	lines := strings.Split(content, "\n")
+	start, end := 0, len(lines)
+	if closing, ok := frontmatterLineBounds(lines); ok {
+		start, end = 1, closing
+	}
+	for i := start; i < end; i++ {
+		if key, ok := lockFieldKeyOf(lines[i]); ok && key != "" {
 			return true
 		}
 	}
