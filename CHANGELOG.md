@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: release the repository mutex before the lock take/release push, so a waiting background flush, pull or ordinary write acquires it and completes while a lock push is in flight; lost-reply resolution fetches under the mutex as before
+- fix: release the repository mutex before a lock take or release push so a background flush, pull or ordinary write acquires it and completes while a lock push is in flight; lock semantics, retry, and priority ordering are unchanged
 
 ## v0.51.2
 

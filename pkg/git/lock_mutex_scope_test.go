@@ -187,6 +187,112 @@ func testLockAttemptTakeMutexFreeDuringPush(t *testing.T) {
 	}
 }
 
+// TestLockPushRaceFlushKeepsBothCommits covers AC5: a flush that runs while a
+// lock push is parked completes its commit and push, then the lock push is
+// rejected non-fast-forward and retried with a fresh fetch, landing on top of
+// the flush commit. Neither commit is lost.
+func TestLockPushRaceFlushKeepsBothCommits(t *testing.T) {
+	ctx := context.Background()
+	client, _, _, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(
+		ctx,
+		"tasks/ordinary.md",
+		[]byte(priorityOrdinaryUpdated),
+	); err != nil {
+		t.Fatalf("write ordinary task: %v", err)
+	}
+	baseHead := remoteHead(t, bare)
+
+	marker, release := installBlockingLockPushHook(t, bare)
+	type takeOutcome struct {
+		result git.LockResult
+		err    error
+	}
+	takeDone := make(chan takeOutcome, 1)
+	go func() {
+		result, err := client.TakeLock(ctx, "tasks/locked.md", lockTestRequest("lock-1"))
+		takeDone <- takeOutcome{result: result, err: err}
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.FlushPending(flushCtx); err != nil {
+		t.Fatalf("FlushPending while lock push parked: %v", err)
+	}
+	flushHead := remoteHead(t, bare)
+	if flushHead == baseHead {
+		t.Fatalf("flush did not advance the remote head from %s", baseHead)
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/ordinary.md"); !strings.Contains(
+		got,
+		"updated",
+	) {
+		t.Fatalf("flushed ordinary write missing from remote:\n%s", got)
+	}
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	var take takeOutcome
+	select {
+	case take = <-takeDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for TakeLock after releasing the hook")
+	}
+	if take.err != nil {
+		t.Fatalf("TakeLock: %v", take.err)
+	}
+
+	assertLockPushRaceFinalState(t, bare, baseHead, flushHead, take.result.HeadSHA)
+}
+
+func assertLockPushRaceFinalState(t *testing.T, bare, baseHead, flushHead, lockHead string) {
+	t.Helper()
+	finalHead := remoteHead(t, bare)
+	if finalHead != lockHead {
+		t.Fatalf("remote head = %s, want lock commit %s", finalHead, lockHead)
+	}
+	if parent := strings.TrimSpace(
+		mustGit(t, bare, "rev-parse", lockHead+"^"),
+	); parent != flushHead {
+		t.Fatalf("lock commit parent = %s, want flush commit %s", parent, flushHead)
+	}
+	if !isAncestor(t, bare, flushHead, lockHead) {
+		t.Fatalf("flush commit %s is not an ancestor of lock commit %s", flushHead, lockHead)
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/locked.md"); !strings.Contains(
+		got,
+		`lock_id: "lock-1"`,
+	) {
+		t.Fatalf("lock fields missing from remote:\n%s", got)
+	}
+	if got := mustGit(t, bare, "show", "main:tasks/ordinary.md"); !strings.Contains(
+		got,
+		"updated",
+	) {
+		t.Fatalf("flushed ordinary write missing from final remote:\n%s", got)
+	}
+	commits := strings.Fields(
+		mustGit(t, bare, "rev-list", baseHead+".."+finalHead),
+	)
+	if len(commits) != 2 {
+		t.Fatalf("commits between base and final = %v, want 2", commits)
+	}
+	hasFlush, hasLock := false, false
+	for _, commit := range commits {
+		if commit == flushHead {
+			hasFlush = true
+		}
+		if commit == lockHead {
+			hasLock = true
+		}
+	}
+	if !hasFlush || !hasLock {
+		t.Fatalf("commits = %v, want both flush %s and lock %s", commits, flushHead, lockHead)
+	}
+}
+
 func testLockAttemptReleaseMutexFreeDuringPush(t *testing.T) {
 	ctx := context.Background()
 	client, _, _, bare := newLockPriorityFixture(t)

@@ -59,7 +59,14 @@ list of non-empty strings.
 
 The endpoint fetches the served branch, checks the fetched snapshot, builds
 one commit carrying the five fields on the fetched remote head, and pushes it
-without force. The commit is never merged. The take is blocked when:
+without force. The commit is never merged.
+
+The repository mutex is held only for the fetch, the blocker check and the
+commit construction, and is released before the push; the push runs without the
+repository mutex, so a waiting background flush, pull or ordinary write acquires
+it and completes while a lock push is in flight.
+
+The take is blocked when:
 
 - the task file has a live lock with a different `lock_id`; or
 - another live task file in the same live folder has a live lock with an
@@ -100,6 +107,10 @@ The fetched task file's `lock_id` must equal the query `lock_id`. Release
 removes the five `lock_*` keys — no empty `lock_*` lines remain — in one commit
 on the fetched head, pushed without force, with the same drop-on-rejection,
 lost-reply and bounded-retry rule as take.
+
+The repository mutex is held for the fetch and the commit construction and is
+released before the push; the push runs without the repository mutex, exactly
+as for take.
 
 Response `200`:
 
@@ -184,7 +195,7 @@ Every push — ordinary and lock — records four separate series with labels
 
 | Series | Meaning |
 |--------|---------|
-| `git_rest_push_lock_wait_seconds` | Time blocked on the repository mutex before the push starts |
+| `git_rest_push_lock_wait_seconds` | Time blocked on the repository mutex before the push starts; for a lock push, the wait for its fetch-and-commit acquisition |
 | `git_rest_push_git_run_seconds` | Duration of the `git push` subprocess |
 | `git_rest_push_bytes_sent` | Size of the pushed pack in bytes |
 | `git_rest_push_reply_seconds` | Time from the request reaching the remote to the ref-update answer |

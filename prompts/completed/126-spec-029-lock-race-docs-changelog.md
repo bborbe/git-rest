@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [029-bug-lock-attempt-mutex-hold]
+summary: 'Added the AC5 flush-vs-parked-lock-push race test, documented the per-attempt repository mutex rule and metric meaning in docs/locks.md, and updated the ## Unreleased changelog entry.'
+execution_id: git-rest-lock-mutex-exec-126-spec-029-lock-race-docs-changelog
+dark-factory-version: v0.201.8
 created: "2026-12-27T23:37:59Z"
 queued: "2026-12-28T00:05:01Z"
+started: "2026-12-28T00:21:25Z"
+completed: "2026-12-28T00:29:48Z"
 ---
 
 # Lock push vs flush race test, lock docs and changelog
