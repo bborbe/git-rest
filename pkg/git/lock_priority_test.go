@@ -481,9 +481,12 @@ var _ = Describe("Lock priority", func() {
 			), "local branch moved after losing take: got %s want %s", localHead, baseHead,
 		)
 
-		// Part 2: a slow Pull merges a competing lock commit; the blocked take
-		// re-fetches after the merge and sees the merged live lock, so it returns
-		// *LockHeldError. The ordinary merge never combines two lock states.
+		// Part 2: a slow Pull merges a competing lock commit; while its
+		// merge-and-push is parked the repository mutex is free, so a take
+		// arriving then does not queue behind the pull: it acquires the mutex,
+		// fetches the served branch and resolves against the remote head, still
+		// returning *LockHeldError because the remote carries the live competing
+		// lock. The ordinary merge never combines two lock states.
 		client2, _, work2, bare2 := newLockPriorityFixture(t)
 		Expect(os.WriteFile(
 			filepath.Join(work2, "local-ahead.md"), []byte("ahead\n"), 0600,
@@ -511,17 +514,32 @@ var _ = Describe("Lock priority", func() {
 			BeTrue(), "blocking hook marker did not appear",
 		)
 
+		// The pull releases the repository mutex before its merge-and-push, so
+		// a take arriving while the push is parked does not queue behind the
+		// pull: it acquires the mutex, fetches the served branch and resolves
+		// against the remote head, still returning *LockHeldError because the
+		// remote carries the live competing lock.
 		takeDone2 := make(chan takeOutcome, 1)
 		go func() {
 			result, err := client2.TakeLock(ctx, "tasks/locked.md", lockTestRequest("loser-pull"))
 			takeDone2 <- takeOutcome{result: result, err: err}
 		}()
-		Eventually(func() int {
-			_, priority := git.RepoMutexWaitersForTest(client2)
-			return priority
-		}, 5*time.Second, 10*time.Millisecond).Should(
-			BeNumerically(">=", 1),
-			"TakeLock did not queue behind the running pull",
+		var outcome2 takeOutcome
+		select {
+		case outcome2 = <-takeDone2:
+		case <-time.After(10 * time.Second):
+			Fail("TakeLock did not complete while the pull push was parked")
+		}
+		_, priorityWaiters := git.RepoMutexWaitersForTest(client2)
+		Expect(priorityWaiters).To(
+			Equal(0), "TakeLock queued as a priority waiter behind the parked pull",
+		)
+		var held2 *git.LockHeldError
+		Expect(errors.As(outcome2.err, &held2)).To(
+			BeTrue(), "expected *LockHeldError after merge, got %v", outcome2.err,
+		)
+		Expect(held2.LockID).To(
+			Equal("competing-pull"), "blocking lock_id = %q, want competing-pull", held2.LockID,
 		)
 		Expect(
 			os.WriteFile(hookRelease, []byte("go\n"), 0o600),
@@ -532,20 +550,6 @@ var _ = Describe("Lock priority", func() {
 		case <-time.After(30 * time.Second):
 			Fail("timed out waiting for Pull")
 		}
-
-		var outcome2 takeOutcome
-		select {
-		case outcome2 = <-takeDone2:
-		case <-time.After(30 * time.Second):
-			Fail("timed out waiting for TakeLock after pull")
-		}
-		var held2 *git.LockHeldError
-		Expect(errors.As(outcome2.err, &held2)).To(
-			BeTrue(), "expected *LockHeldError after merge, got %v", outcome2.err,
-		)
-		Expect(held2.LockID).To(
-			Equal("competing-pull"), "blocking lock_id = %q, want competing-pull", held2.LockID,
-		)
 
 		finalHead := remoteHead(t, bare2)
 		parents := strings.Fields(mustGit(t, bare2, "rev-list", "--parents", "-n", "1", finalHead))

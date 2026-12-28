@@ -8,6 +8,13 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: release the repository mutex before every pull-path push (local-ahead, merge-and-push and resolved-conflict) and re-acquire it for each push retry's fetch-and-merge so a lock take, lock release, flush or ordinary write acquires the mutex and completes while a pull push is in flight
+- fix: release the repository mutex before the flush push and re-acquire it for each retry's fetch-and-merge so a lock take, lock release, pull or ordinary write acquires the mutex and completes while a flush push is in flight; a write arriving during the flush push stays pending for the next flush
+- fix: release the repository mutex before the pull's and flush's pushes so a lock take, lock release, flush or ordinary write acquires it and completes while a pull or flush push is in flight; the mutex is re-acquired for each retry's fetch-and-merge, pull and flush semantics are unchanged, and the ordinary-write, delete, recover-pending-writes and claim-ref push scope is unchanged
+- fix: keep the dirty-tree rescue push under the repository mutex and commit pending writes before a pull or push-retry merge, so an acknowledged write arriving during a push is never wiped by the rescue reset
+
 ## v0.52.0
 
 - feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
