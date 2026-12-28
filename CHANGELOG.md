@@ -12,6 +12,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - feat: add incremental `Repack` and `LastRepack` to the git layer — runs `git repack -d` outside the repository mutex, tracks `.git/git-rest-repack-last-run`, records duration under `operation="repack"`, and pre-initialises the repack error counter
 - feat: add the periodic incremental repack runner to the gc package — anchors its schedule on `.git/git-rest-repack-last-run`, waits only the remaining interval after a restart, logs the startup/started/finished/failed/unreadable-marker lines, and is disabled for a zero or negative interval
+- feat: add a periodic incremental repack (`--repack-interval` / `REPACK_INTERVAL`, default `0` disabled) that runs `git repack -d` on the gc marker schedule and a per-vault `repackInterval` chart value, bounding loose-object growth between the daily gc runs
 
 ## v0.51.4
 

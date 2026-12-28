@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [030-periodic-incremental-repack]
+summary: Wired --repack-interval/REPACK_INTERVAL into main.go, added binary-level TestRepackFlags coverage, and documented the repack feature in README, deployment guide, and CHANGELOG Unreleased.
+execution_id: ac04204a-6e54-5d55-99d3-8b730ea26996-exec-129-spec-030-repack-wiring-docs
+dark-factory-version: dev
 created: "2026-12-28T11:08:42Z"
 queued: "2026-12-28T11:52:54Z"
+started: "2026-12-28T11:59:41Z"
+completed: "2026-12-28T12:11:21Z"
 branch: dark-factory/periodic-incremental-repack
 task: ac04204a-6e54-5d55-99d3-8b730ea26996
 ---

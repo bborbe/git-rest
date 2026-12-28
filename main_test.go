@@ -1075,6 +1075,91 @@ func TestLockFlags(t *testing.T) {
 	})
 }
 
+// TestRepackFlags exercises the repack flag and env var through the real
+// argument parser, so a misspelled tag or env name fails here rather than at
+// binary start.
+func TestRepackFlags(t *testing.T) {
+	bin := buildGitRestTestBinary(t)
+
+	t.Run("--help lists the flag", func(t *testing.T) {
+		out, err := exec.Command(bin, "--help").CombinedOutput()
+		if err != nil {
+			t.Fatalf("--help failed: %v: %s", err, out)
+		}
+		if !strings.Contains(string(out), "repack-interval") {
+			t.Fatalf("expected --help to mention repack-interval, got %s", out)
+		}
+	})
+
+	t.Run("default is disabled", func(t *testing.T) {
+		stderr := runBinaryFor(t, bin, initFlagTestRepo(t), nil)
+		for _, marker := range []string{
+			"RepackInterval '0s'",
+			"git-rest: scheduled repack disabled",
+		} {
+			if !strings.Contains(stderr, marker) {
+				t.Fatalf("expected stderr to contain %q, got %s", marker, stderr)
+			}
+		}
+	})
+
+	t.Run("flag is accepted and logs enabled", func(t *testing.T) {
+		stderr := runBinaryFor(
+			t, bin, initFlagTestRepo(t), nil, "--repack-interval=30m",
+		)
+		for _, marker := range []string{
+			"git-rest: scheduled repack enabled",
+			"interval=30m",
+		} {
+			if !strings.Contains(stderr, marker) {
+				t.Fatalf("expected stderr to contain %q, got %s", marker, stderr)
+			}
+		}
+	})
+
+	t.Run("REPACK_INTERVAL env is accepted and logs enabled", func(t *testing.T) {
+		stderr := runBinaryFor(
+			t, bin, initFlagTestRepo(t), []string{"REPACK_INTERVAL=30m"},
+		)
+		if !strings.Contains(stderr, "git-rest: scheduled repack enabled") {
+			t.Fatalf("expected stderr to contain scheduled repack enabled, got %s", stderr)
+		}
+	})
+
+	t.Run("invalid REPACK_INTERVAL is rejected at parse time", func(t *testing.T) {
+		cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
+		cmd.Env = append(os.Environ(), "REPACK_INTERVAL=bogus")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit for invalid duration, output=%s", out)
+		}
+		if !strings.Contains(string(out), "parse app failed") {
+			t.Fatalf("expected parse app failed, got %s", out)
+		}
+	})
+}
+
+// runBinaryFor starts the binary, waits one second, kills it, waits for exit
+// and returns the captured stderr. Reading the buffer after Wait avoids racing
+// the process's stderr copier goroutine.
+func runBinaryFor(
+	t *testing.T,
+	bin, repo string,
+	extraEnv []string,
+	args ...string,
+) string {
+	t.Helper()
+	cmd, stderr, done := startFlagTestBinary(t, bin, repo, extraEnv, args...)
+	select {
+	case err := <-done:
+		t.Fatalf("binary exited early: %v: stderr=%s", err, stderr.String())
+	case <-time.After(time.Second):
+	}
+	_ = cmd.Process.Kill()
+	<-done
+	return stderr.String()
+}
+
 // buildGitRestTestBinary builds the git-rest binary. gexec.Build writes its
 // artifact under os.TempDir, which is mounted noexec in this container, so the
 // binary is built into a directory under the package dir instead.
