@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.52.2
 
 - fix: serialize the lock path's fetch, commit and push behind a lock-path push gate, so two concurrent lock take/release operations no longer build commits on the same fetched head and get their pushes rejected by each other; the repository mutex is still released before the push, so a flush, pull or ordinary write keeps running while a lock push is in flight
 
