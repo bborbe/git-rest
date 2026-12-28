@@ -277,11 +277,13 @@ func TestPullResolvedConflictPushReleasesRepositoryMutexBeforePush(t *testing.T)
 // rescue push): the rescue branch push runs without the repository mutex, and
 // after it lands the working tree is reset to the upstream state.
 //
-// On 621e7629 (v0.51.3) assertRepoMutexFree times out because the pull holds
-// the mutex across its rescue push; it passes after this change.
-func TestPullRescuePushReleasesRepositoryMutexBeforePush(t *testing.T) {
+// TestPullRescuePushHoldsRepositoryMutexAndKeepsConcurrentWrite covers the
+// rescue write-loss window: the rescue push runs with the repository mutex
+// held, so a write arriving while it is parked waits for the rescue reset and
+// lands afterwards instead of being staged and wiped by reset --hard/clean -fd.
+func TestPullRescuePushHoldsRepositoryMutexAndKeepsConcurrentWrite(t *testing.T) {
 	ctx := context.Background()
-	client, _, work, bare := newLockPriorityFixture(t)
+	client, _, work, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
 	if err := os.WriteFile(
 		filepath.Join(work, "tasks", "ordinary.md"), []byte("DIRTY LOCAL EDIT\n"), 0o600,
 	); err != nil {
@@ -292,25 +294,31 @@ func TestPullRescuePushReleasesRepositoryMutexBeforePush(t *testing.T) {
 	commitFile(t, peer, "tasks/ordinary.md", "REMOTE EDIT\n", "remote edit")
 	mustGit(t, peer, "push", "origin", "main")
 
-	marker, release, _ := installBlockingNonLockPushHook(t, bare)
+	marker, release, count := installBlockingNonLockPushHook(t, bare)
 	pullDone := make(chan error, 1)
 	go func() {
 		pullDone <- client.Pull(ctx)
 	}()
 	waitForFile(t, marker, 10*time.Second)
 
-	assertRepoMutexFree(t, client, 2*time.Second)
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- client.WriteFile(ctx, "tasks/written.md", []byte("KEEP\n"))
+	}()
+	select {
+	case err := <-writeDone:
+		t.Fatalf("WriteFile returned while the rescue push was parked: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
 
 	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
 		t.Fatalf("release blocking hook: %v", err)
 	}
-	select {
-	case err := <-pullDone:
-		if err != nil {
-			t.Fatalf("Pull: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting for Pull")
+	if err := waitErr(t, pullDone, 30*time.Second, "Pull"); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	if err := waitErr(t, writeDone, 30*time.Second, "WriteFile"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
 	}
 
 	rescueRefs := strings.TrimSpace(
@@ -319,15 +327,94 @@ func TestPullRescuePushReleasesRepositoryMutexBeforePush(t *testing.T) {
 	if rescueRefs == "" {
 		t.Fatal("rescue branch did not reach origin")
 	}
-	if status := strings.TrimSpace(mustGit(t, work, "status", "--porcelain")); status != "" {
-		t.Fatalf("work tree not clean after rescue:\n%s", status)
+	if status := strings.TrimSpace(mustGit(t, work, "status", "--porcelain")); status == "" {
+		t.Fatal("pending write was not staged after the rescue")
 	}
-	got, err := os.ReadFile(filepath.Join(work, "tasks", "ordinary.md"))
-	if err != nil {
-		t.Fatalf("read tasks/ordinary.md: %v", err)
+
+	flushDone := make(chan error, 1)
+	go func() {
+		flushDone <- client.FlushPending(ctx)
+	}()
+	if !waitFor(t, 10*time.Second, func() bool { return parkCount(t, count) >= 2 }) {
+		t.Fatal("flush push did not park")
 	}
-	if string(got) != "REMOTE EDIT\n" {
-		t.Fatalf("tasks/ordinary.md = %q, want %q", string(got), "REMOTE EDIT\n")
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	if err := waitErr(t, flushDone, 30*time.Second, "FlushPending"); err != nil {
+		t.Fatalf("FlushPending: %v", err)
+	}
+
+	if got := mustGit(t, bare, "show", "main:tasks/written.md"); !strings.Contains(got, "KEEP") {
+		t.Fatalf("acknowledged write missing from origin main:\n%s", got)
+	}
+}
+
+// waitErr waits for ch to deliver an error and fails the test on timeout.
+func waitErr(t *testing.T, ch <-chan error, timeout time.Duration, what string) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(timeout):
+		t.Fatalf("timed out waiting for %s", what)
+		return nil
+	}
+}
+
+// TestFlushPushRetryKeepsPendingWrite covers the retry-merge write-loss gap: a
+// write staged while the flush push is in flight is committed before the
+// retry's fetch-and-merge, so a rejected push whose merge conflicts cannot send
+// the acknowledged write to a rescue branch and reset it away.
+func TestFlushPushRetryKeepsPendingWrite(t *testing.T) {
+	ctx := context.Background()
+	client, _, work, bare := newLockPriorityFixture(t, lockPriorityLongCoalesce())
+	if err := client.WriteFile(ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated)); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	marker, release, _ := installBlockingNonLockPushHook(t, bare)
+	flushDone := make(chan error, 1)
+	go func() {
+		flushDone <- client.FlushPending(ctx)
+	}()
+	waitForFile(t, marker, 10*time.Second)
+
+	if err := client.WriteFile(
+		ctx, "tasks/ordinary.md", []byte(priorityOrdinaryUpdated+"second\n"),
+	); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+
+	peer, _ := newLockPriorityPeer(t, bare)
+	commitFile(
+		t,
+		peer,
+		"tasks/ordinary.md",
+		priorityOrdinarySeed+"peer\n",
+		"git-rest: lock peer change",
+	)
+	mustGit(t, peer, "push", "origin", "main")
+
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("release blocking hook: %v", err)
+	}
+	select {
+	case err := <-flushDone:
+		if err == nil {
+			t.Fatal("expected the flush to fail on the rejected push and conflicting retry merge")
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("timed out waiting for FlushPending")
+	}
+
+	if got := mustGit(t, work, "show", "HEAD:tasks/ordinary.md"); !strings.Contains(got, "second") {
+		t.Fatalf("acknowledged write not committed locally:\n%s", got)
+	}
+	if refs := strings.TrimSpace(
+		mustGit(t, bare, "for-each-ref", "--format=%(refname)", "refs/heads/rescue/"),
+	); refs != "" {
+		t.Fatalf("rescue branch created for a pending write: %s", refs)
 	}
 }
 

@@ -704,6 +704,12 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 		return errors.Wrap(ctx, err, "push retry repository lock")
 	}
 	defer lease.release()
+	// Commit any pending write staged while the push was in flight before the
+	// merge: a staged pending write makes the merge refuse and would be wiped by
+	// the rescue reset, losing an acknowledged write.
+	if err := g.commitPendingLocked(ctx); err != nil {
+		return errors.Wrap(ctx, err, "commit pending writes before push retry")
+	}
 	if err := g.runCmd(ctx, g.repoPath, "fetch"); err != nil {
 		return errors.Wrap(ctx, err, "fetch before push retry")
 	}
@@ -1422,6 +1428,42 @@ func (g *git) clearFlushedPendingLocked(snapshot map[string]pendingWrite) {
 		}
 	}
 	g.metrics.SetWritePending(len(g.pending))
+}
+
+// commitPendingLocked commits the pending write set without pushing and clears
+// the entries it committed, so a merge that follows starts from a clean working
+// tree: a staged pending write would make the merge refuse and send the tree to
+// the dirty-tree rescue, whose reset would wipe the acknowledged write. Entries
+// created or updated since the snapshot stay pending. The caller holds the
+// repository mutex.
+func (g *git) commitPendingLocked(ctx context.Context) error {
+	if len(g.pending) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(g.pending))
+	snapshot := make(map[string]pendingWrite, len(g.pending))
+	for path, entry := range g.pending {
+		paths = append(paths, path)
+		snapshot[path] = entry
+	}
+	sort.Strings(paths)
+	message := g.flushCommitMessageLocked(paths)
+	commitOut, err := g.runCmdRaw(ctx, g.repoPath, "commit", "-m", message)
+	if err != nil && !strings.Contains(string(commitOut), "nothing to commit") {
+		return errors.Wrapf(
+			ctx,
+			err,
+			"git commit pending writes: %s",
+			strings.TrimSpace(string(commitOut)),
+		)
+	}
+	g.clearFlushedPendingLocked(snapshot)
+	slog.InfoContext(
+		ctx,
+		"git-rest: committed pending writes",
+		"paths", len(paths),
+	)
+	return nil
 }
 
 // flushPendingLocked commits and pushes the pending write set. The repository
@@ -3199,6 +3241,14 @@ func (g *git) Pull(ctx context.Context) error {
 	}
 	upstream := strings.TrimSpace(string(upstreamOut))
 
+	// Commit any pending write staged while the pre-pull flush was pushing, so
+	// the sync's merges start from a clean tree instead of rescuing and resetting
+	// an acknowledged write away.
+	if err := g.commitPendingLocked(ctx); err != nil {
+		g.metrics.IncGitOperationError("pull")
+		return err
+	}
+
 	return g.syncWithUpstream(ctx, upstream)
 }
 
@@ -3366,23 +3416,19 @@ func (g *git) rescueDirtyTree(ctx context.Context, upstream, resetRef string) er
 	}
 
 	remote := strings.SplitN(upstream, "/", 2)[0]
-	// The pull path releases the repository mutex before the rescue push and
-	// re-acquires it before the reset and before returning; without a lease
-	// (the ordinary-write retry path) the caller's mutex stays held across the
-	// rescue push. The push metric's branch label resolves the served branch via
-	// servedBranch(ctx); the rescued ref is rescue/<ts>, not the served branch,
-	// but the served branch names the repository the rescue push ran against.
-	lease := repoLockLeaseFromContext(ctx)
-	lease.release()
+	// The rescue push runs with the repository mutex held: a write that got the
+	// mutex during the push would be staged and acknowledged and then wiped by
+	// the reset --hard and clean -fd below. Rescues are rare, so the short push
+	// under the mutex is the cheaper guarantee. The push metric's branch label
+	// resolves the served branch via servedBranch(ctx); the rescued ref is
+	// rescue/<ts>, not the served branch, but the served branch names the
+	// repository the rescue push ran against.
 	out, pushErr := g.runPushOnce(
 		ctx,
 		"push",
 		remote,
 		"refs/heads/"+branch+":refs/heads/"+branch,
 	)
-	if acquireErr := lease.acquire(ctx); acquireErr != nil {
-		return errors.Wrap(ctx, acquireErr, "re-acquire repository lock after rescue push")
-	}
 	if pushErr != nil {
 		slog.ErrorContext(
 			ctx,
