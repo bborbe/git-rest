@@ -5,9 +5,11 @@
 package git_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -496,6 +498,31 @@ var _ = Describe("Push metrics", func() {
 			BeNumerically("==", 0),
 			"claim-ref lock_wait = %v, want 0 (no timing attached)", sums.lockWait,
 		)
+	})
+
+	It("logs every push output line with its offset from the push start", func() {
+		const cluster = "cluster-push-output-lines"
+		t := GinkgoT()
+		var buf bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(
+			slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		)
+		DeferCleanup(func() { slog.SetDefault(previous) })
+
+		f := newPushMetricsFixture(t, cluster, 0)
+		Expect(f.client.WriteFile(
+			context.Background(),
+			pushMetricsTaskPath,
+			pushMetricsBigContent(3),
+		)).To(Succeed(), "WriteFile")
+
+		out := buf.String()
+		Expect(out).To(ContainSubstring(`msg="git-rest: push output"`))
+		Expect(out).To(MatchRegexp(`offset_ms=\d+`))
+		Expect(out).To(ContainSubstring("Enumerating objects"))
+		Expect(out).To(ContainSubstring("Writing objects"))
+		Expect(out).To(ContainSubstring("To "))
 	})
 })
 

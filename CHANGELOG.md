@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: log every captured push output line with its offset from the push start (`git-rest: push output`, `offset_ms`, `line`), so one push shows how long each phase takes — Enumerating objects, Counting objects, Compressing objects, Writing objects, the remote's `remote:` lines and the ref-update reply
+
 ## v0.53.3
 
 - fix: accept an ordinary task write whose lock fields match the stale working copy (the lag window after a lock take or release) and carry the remote head's `lock_*` fields into it verbatim — fast-forwarding the served branch to the remote head first when the remote differs from the working copy only in lock fields — so a result or spawn-notification write right after a lock take is saved instead of refused `422 LOCK_FIELDS_READONLY` and the finished task is not started again; a write that sets, changes or removes a lock field relative to both the remote head and the working copy is still refused
