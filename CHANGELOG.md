@@ -12,6 +12,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: helm chart 0.1.11 adds per-vault `pruneExpire` (renders PRUNE_EXPIRE only when set; unset renders no env and git-rest's default `15m` applies)
 - test: add binary-level regression coverage proving the `15m` prune-expire default is honored when `PRUNE_EXPIRE` is unset while the repack loop is enabled via `REPACK_INTERVAL` or `--repack-interval`
+- fix: strip `SENTRY_DSN` and `SENTRY_PROXY` from the `envWithout` test helper so the prune-expire default tests do not send expected startup validation errors to the production Sentry proxy
 
 ## v0.53.1
 

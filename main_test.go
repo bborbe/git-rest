@@ -1342,13 +1342,16 @@ func runBinaryFor(
 }
 
 // envWithout returns os.Environ() with every entry whose key is in keys
-// removed, so a test can assert behavior with those variables unset regardless
+// removed, plus SENTRY_DSN and SENTRY_PROXY so a spawned test binary never
+// reports its expected startup validation errors to the production Sentry
+// proxy, so a test can assert behavior with those variables unset regardless
 // of the parent process environment.
 func envWithout(keys ...string) []string {
+	excluded := append([]string{"SENTRY_DSN", "SENTRY_PROXY"}, keys...)
 	out := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {
 		skip := false
-		for _, key := range keys {
+		for _, key := range excluded {
 			if strings.HasPrefix(entry, key+"=") {
 				skip = true
 				break
