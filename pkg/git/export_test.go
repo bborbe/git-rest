@@ -143,6 +143,10 @@ func LastKnownRemoteHeadForTest(ctx context.Context, g Git) (string, error) {
 	return impl.lastKnownRemoteHead(ctx)
 }
 
+// PruneExpireArgForTest exposes pruneExpireArg to the external test package.
+// Test builds only.
+var PruneExpireArgForTest = pruneExpireArg
+
 // ClaimPushTimeoutForTest returns the effective claim-push timeout budget a Git
 // was constructed with, including the default when no option was passed. Test
 // builds only.

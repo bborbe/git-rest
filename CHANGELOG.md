@@ -12,6 +12,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: resolve a frontmatter conflict that carries `lock_*` keys instead of quarantining — with the lock path enabled the scalar resolver leaves `lock_*` keys to the remote side's copy (release removes them, a live remote lock is kept verbatim), keeps merging the remaining keys, and allows a side emptied by the remote lock release; an unreadable or unparseable remote side still fails closed when the conflict carried a lock field
 
+## v0.53.0
+
+- feat: prune unreachable loose objects older than `--prune-expire` (`PRUNE_EXPIRE`, default `15m`) after each scheduled repack, rendered to git as `<seconds>.seconds.ago` and measured under `operation="prune"`
+
 ## v0.52.2
 
 - fix: serialize the lock path's fetch, commit and push behind a lock-path push gate, so two concurrent lock take/release operations no longer build commits on the same fetched head and get their pushes rejected by each other; the repository mutex is still released before the push, so a flush, pull or ordinary write keeps running while a lock push is in flight
