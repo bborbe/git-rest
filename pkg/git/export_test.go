@@ -271,13 +271,26 @@ func LockGuardRawLockKeysForTest(content []byte) map[string]int {
 	return rawTopLevelLockKeys(content)
 }
 
+// QuarantinedRestoredContentForTest exposes quarantinedRestoredContent so
+// tests can drive the quarantine restore against a conflicted index. Test
+// builds only.
+func QuarantinedRestoredContentForTest(
+	ctx context.Context, g Git, path string,
+) (string, bool, error) {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("QuarantinedRestoredContentForTest: Git is not a *git")
+	}
+	return impl.quarantinedRestoredContent(ctx, path)
+}
+
 // ApplyRemoteLockFieldsForTest exposes applyRemoteLockFields so tests can drive
 // it against a synthetic index. Test builds only.
 func ApplyRemoteLockFieldsForTest(
 	ctx context.Context,
 	repoPath, path, merged string,
 ) (string, error) {
-	return applyRemoteLockFields(ctx, repoPath, path, merged)
+	return applyRemoteLockFields(ctx, repoPath, path, merged, pageCarriesLockKey(merged))
 }
 
 // LockGuardLenientFieldsForTest returns the five lock fields

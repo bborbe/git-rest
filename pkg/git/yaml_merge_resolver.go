@@ -69,16 +69,19 @@ type yamlMergeResolver struct {
 
 // finalContent applies the post-processing shared by both write paths: it
 // normalizes the documented phase alias and, when the lock path is enabled,
-// rewrites the lock_* fields to the remote side's copy verbatim. It returns an
-// error when the remote lock state cannot be established and a lock field is
-// present on either side.
+// rewrites the lock_* fields to the remote side's copy verbatim. lockConflict
+// reports that the raw conflict carried a lock field on either side, which the
+// scalar resolver may have stripped from content; it keeps the fail-closed
+// rule for an unreadable remote side. It returns an error when the remote lock
+// state cannot be established and a lock field is present on either side.
 func (r *yamlMergeResolver) finalContent(
 	ctx context.Context,
 	path, content string,
+	lockConflict bool,
 ) (string, error) {
 	normalized := string(normalizeTaskPhase(path, []byte(content)))
 	if r.remoteLockFields {
-		return applyRemoteLockFields(ctx, r.repoPath, path, normalized)
+		return applyRemoteLockFields(ctx, r.repoPath, path, normalized, lockConflict)
 	}
 	return normalized, nil
 }
@@ -149,7 +152,12 @@ func (r *yamlMergeResolver) resolveOne(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	final, err := r.finalContent(ctx, path, spliceConflictRegions(lines, regions, replacements))
+	final, err := r.finalContent(
+		ctx,
+		path,
+		spliceConflictRegions(lines, regions, replacements),
+		conflictCarriesLockKey(string(raw)),
+	)
 	if err != nil {
 		return err
 	}
@@ -761,8 +769,15 @@ func planConflictPartitions(lines []string) (frontmatter, body []conflictRegion,
 // key sets may be disjoint here — whether a one-sided key is an addition or a
 // deletion is decided against the merge base in resolveScalarRegion, which is
 // the only place that may consult the base.
+//
+// With lockOwned set, lock_* keys are left out of both sides: the remote side
+// owns them (applyRemoteLockFields rewrites the merged lock fields to the
+// remote's copy verbatim, or removes them when the remote carries none). A
+// region that carried a lock key may then have an empty side — a remote lock
+// release removes the whole block, leaving only the other side's keys — while
+// a region without a lock key keeps the one-key-per-side shape guard.
 func parseScalarSide(
-	oursLines, theirsLines []string,
+	oursLines, theirsLines []string, lockOwned bool,
 ) ([]scalarKeyEntry, []scalarKeyEntry, bool) {
 	ours, ok := parseScalarOurs(oursLines)
 	if !ok {
@@ -772,10 +787,40 @@ func parseScalarSide(
 	if !ok {
 		return nil, nil, false
 	}
-	if len(ours) == 0 || len(theirs) == 0 {
+	hadLock := false
+	if lockOwned {
+		ours, hadLock = withoutLockEntries(ours, hadLock)
+		theirs, hadLock = withoutLockEntries(theirs, hadLock)
+	}
+	if !hadLock && (len(ours) == 0 || len(theirs) == 0) {
 		return nil, nil, false
 	}
 	return ours, theirs, true
+}
+
+// withoutLockEntries returns entries without the five lock fields and reports
+// whether any of them was present.
+func withoutLockEntries(entries []scalarKeyEntry, hadLock bool) ([]scalarKeyEntry, bool) {
+	kept := make([]scalarKeyEntry, 0, len(entries))
+	for _, entry := range entries {
+		if isKnownLockFieldKey(entry.key) {
+			hadLock = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept, hadLock
+}
+
+// conflictCarriesLockKey reports whether the raw conflicted content carries
+// one of the five lock fields on either side. The scalar resolver strips lock
+// entries from a region before the merged page is built, so the merged page
+// alone no longer shows the lock; this fact keeps applyRemoteLockFields
+// failing closed when the remote lock state is unknown. It scans the raw
+// conflicted file line by line, so conflict markers and an unparseable
+// frontmatter do not hide a lock line.
+func conflictCarriesLockKey(raw string) bool {
+	return contentCarriesLockField(raw)
 }
 
 func parseScalarOurs(lines []string) ([]scalarKeyEntry, bool) {
@@ -1084,7 +1129,11 @@ func (r *yamlMergeResolver) resolveScalarRegions(
 ) ([][]string, bool) {
 	parsed := make([]scalarRegion, 0, len(regions))
 	for _, region := range regions {
-		ours, theirs, ok := parseScalarSide(region.oursLines, region.theirsLines)
+		ours, theirs, ok := parseScalarSide(
+			region.oursLines,
+			region.theirsLines,
+			r.remoteLockFields,
+		)
 		if !ok {
 			return nil, false
 		}
@@ -1196,6 +1245,7 @@ func (r *yamlMergeResolver) applyPartitionedRules(
 		ctx,
 		path,
 		spliceConflictRegions(lines, conflictRegions, replacements),
+		conflictCarriesLockKey(raw),
 	)
 	if err != nil {
 		return true, err

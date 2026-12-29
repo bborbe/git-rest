@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: resolve a frontmatter conflict that carries `lock_*` keys instead of quarantining — with the lock path enabled the scalar resolver leaves `lock_*` keys to the remote side's copy (release removes them, a live remote lock is kept verbatim), keeps merging the remaining keys, and allows a side emptied by the remote lock release; an unreadable or unparseable remote side still fails closed when the conflict carried a lock field
+
 ## v0.53.0
 
 - feat: prune unreachable loose objects older than `--prune-expire` (`PRUNE_EXPIRE`, default `15m`) after each scheduled repack, rendered to git as `<seconds>.seconds.ago` and measured under `operation="prune"`
