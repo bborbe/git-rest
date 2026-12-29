@@ -119,18 +119,15 @@ func (g *git) reconcileLockFields(
 		if lockGuardAccepts(incoming, remoteContent) {
 			return lockGuardOutcome{content: incoming}, nil
 		}
-		if fileExists {
-			if diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists); ok &&
-				lockGuardAccepts(incoming, diskContent) {
-				if rewritten, ok := carryRemoteLockFields(ctx, incoming, remoteContent); ok &&
-					lockGuardAccepts(rewritten, remoteContent) {
-					return lockGuardOutcome{
-						content:     rewritten,
-						remoteHead:  head,
-						fastForward: lockFieldsOnlyDifference(remoteContent, diskContent),
-					}, nil
-				}
-			}
+		if outcome, ok := g.staleCopyOutcome(
+			ctx,
+			path,
+			incoming,
+			fileExists,
+			remoteContent,
+			head,
+		); ok {
+			return outcome, nil
 		}
 		return lockGuardOutcome{}, errors.Wrapf(
 			ctx,
@@ -149,6 +146,38 @@ func (g *git) reconcileLockFields(
 		"lock fields changed on %s",
 		path,
 	)
+}
+
+// staleCopyOutcome handles the write whose lock fields match the working copy
+// while the remote head carries different lock fields: it rewrites the incoming
+// content to carry the remote head's lock fields verbatim and reports the
+// remote head to fast-forward to when the remote differs from the working copy
+// only in lock fields. ok is false when the write does not match the working
+// copy or the rewrite cannot be verified.
+func (g *git) staleCopyOutcome(
+	ctx context.Context,
+	path string,
+	incoming []byte,
+	fileExists bool,
+	remoteContent []byte,
+	head string,
+) (lockGuardOutcome, bool) {
+	if !fileExists {
+		return lockGuardOutcome{}, false
+	}
+	diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists)
+	if !ok || !lockGuardAccepts(incoming, diskContent) {
+		return lockGuardOutcome{}, false
+	}
+	rewritten, ok := carryRemoteLockFields(ctx, incoming, remoteContent)
+	if !ok || !lockGuardAccepts(rewritten, remoteContent) {
+		return lockGuardOutcome{}, false
+	}
+	return lockGuardOutcome{
+		content:     rewritten,
+		remoteHead:  head,
+		fastForward: lockFieldsOnlyDifference(remoteContent, diskContent),
+	}, true
 }
 
 // carryRemoteLockFields rewrites incoming to carry the remote head's lock

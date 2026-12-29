@@ -1073,22 +1073,10 @@ func (g *git) writeFileLocked(
 		)
 	}
 
-	// Refuse an ordinary write that would set, change or remove a lock_* field
-	// relative to the working copy and the last fetched remote head. A write
-	// that matches only the stale working copy is accepted and rewritten to
-	// carry the remote head's lock fields; when the remote head differs from the
-	// working copy only in lock fields the branch fast-forwards to it first, so
-	// the write commits on top of the lock commit and pushes as a fast-forward.
-	// This runs before any filesystem mutation, so a refused write leaves the
-	// file byte-identical.
-	outcome, err := g.guardLockFields(ctx, path, content, fileExists)
+	content, err := g.applyWriteLockGuard(ctx, path, content, fileExists)
 	if err != nil {
 		g.metrics.IncGitOperationError("write_file")
 		return err
-	}
-	content = outcome.content
-	if outcome.fastForward && outcome.remoteHead != "" {
-		g.fastForwardToRemoteHead(ctx, outcome.remoteHead)
 	}
 
 	// Capture the on-disk state before mutating anything, so a later failure can
@@ -1145,14 +1133,43 @@ func (g *git) writeFileLocked(
 		return errors.Wrapf(ctx, err, "git commit: %s", strings.TrimSpace(string(commitOut)))
 	}
 
-	if g.hasRemote(ctx) {
-		if err := g.pushWithRetry(ctx, ""); err != nil {
-			g.metrics.IncGitOperationError("write_file")
-			return errors.Wrap(ctx, err, "git push")
-		}
-	}
+	return g.pushWriteLocked(ctx)
+}
 
+// pushWriteLocked pushes the branch when a remote is configured, counting a
+// failed push as a write_file git-operation error.
+func (g *git) pushWriteLocked(ctx context.Context) error {
+	if !g.hasRemote(ctx) {
+		return nil
+	}
+	if err := g.pushWithRetry(ctx, ""); err != nil {
+		g.metrics.IncGitOperationError("write_file")
+		return errors.Wrap(ctx, err, "git push")
+	}
 	return nil
+}
+
+// applyWriteLockGuard runs the ordinary-write lock-field guard and returns the
+// content to write. A write that matches only the stale working copy is
+// rewritten to carry the remote head's lock fields, and when the remote head
+// differs from the working copy only in lock fields the branch fast-forwards to
+// it first, so the write commits on top of the lock commit and pushes as a
+// fast-forward. A refused write returns ErrLockFieldsReadonly before any
+// filesystem mutation, so the file stays byte-identical.
+func (g *git) applyWriteLockGuard(
+	ctx context.Context,
+	path string,
+	content []byte,
+	fileExists bool,
+) ([]byte, error) {
+	outcome, err := g.guardLockFields(ctx, path, content, fileExists)
+	if err != nil {
+		return nil, err
+	}
+	if outcome.fastForward && outcome.remoteHead != "" {
+		g.fastForwardToRemoteHead(ctx, outcome.remoteHead)
+	}
+	return outcome.content, nil
 }
 
 // fastForwardToRemoteHead moves the served branch and the working tree to head
