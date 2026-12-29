@@ -268,6 +268,7 @@ func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
 			"operation", "push", "result", "ok", "duration", gitRun)
 	}
 	out, lines := writer.snapshot()
+	logPushOutputLines(ctx, start, lines)
 
 	lockWait, observeLockWait := pushTimingFromContext(ctx).takeLockWait()
 	bytesSent, reply := recordPushParts(ctx, cluster, branch, lines)
@@ -278,6 +279,24 @@ func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
 	g.metrics.ObservePushBytesSent(cluster, branch, bytesSent)
 	g.metrics.ObservePushReply(cluster, branch, reply.Seconds())
 	return out, err
+}
+
+// logPushOutputLines logs every captured push output line with its arrival
+// offset from the push start, so one push shows how long each phase took:
+// Enumerating objects, Counting objects, Compressing objects, Writing objects,
+// the remote's processing (remote: lines) and the ref-update reply. stdout and
+// stderr share the writer, so the remote: lines and the final reply are
+// included. A line is timestamped when its newline arrives, so the offset of
+// each `done.` line marks the end of that phase.
+func logPushOutputLines(ctx context.Context, start time.Time, lines []pushLine) {
+	for _, line := range lines {
+		slog.InfoContext(
+			ctx,
+			"git-rest: push output",
+			"offset_ms", line.at.Sub(start).Milliseconds(),
+			"line", line.text,
+		)
+	}
 }
 
 // recordPushParts parses the pushed pack size and the reply interval from the
