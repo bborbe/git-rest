@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.53.2
 
 - fix: strip `SENTRY_DSN` and `SENTRY_PROXY` from the environment of every git-rest binary the `main_test.go` tests spawn, so the test suite's expected startup validation errors no longer reach the production Sentry proxy
 
