@@ -1022,7 +1022,7 @@ func TestWriteCoalesceFlags(t *testing.T) {
 
 	t.Run("invalid WRITE_COALESCE_DELAY is rejected at parse time", func(t *testing.T) {
 		cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "WRITE_COALESCE_DELAY=bogus")
+		cmd.Env = testEnv("WRITE_COALESCE_DELAY=bogus")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("expected non-zero exit for invalid duration, output=%s", out)
@@ -1064,7 +1064,7 @@ func TestLockFlags(t *testing.T) {
 
 	t.Run("invalid LOCK_FETCH_TIMEOUT is rejected at parse time", func(t *testing.T) {
 		cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "LOCK_FETCH_TIMEOUT=bogus")
+		cmd.Env = testEnv("LOCK_FETCH_TIMEOUT=bogus")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("expected non-zero exit for invalid duration, output=%s", out)
@@ -1082,7 +1082,9 @@ func TestRepackFlags(t *testing.T) {
 	bin := buildGitRestTestBinary(t)
 
 	t.Run("--help lists the flag", func(t *testing.T) {
-		out, err := exec.Command(bin, "--help").CombinedOutput()
+		cmd := exec.Command(bin, "--help")
+		cmd.Env = testEnv()
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("--help failed: %v: %s", err, out)
 		}
@@ -1128,7 +1130,7 @@ func TestRepackFlags(t *testing.T) {
 
 	t.Run("invalid REPACK_INTERVAL is rejected at parse time", func(t *testing.T) {
 		cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "REPACK_INTERVAL=bogus")
+		cmd.Env = testEnv("REPACK_INTERVAL=bogus")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("expected non-zero exit for invalid duration, output=%s", out)
@@ -1194,7 +1196,9 @@ func requireCommandFailedContaining(t *testing.T, err error, out []byte, marker 
 
 func checkPruneExpireHelp(t *testing.T, bin string) {
 	t.Helper()
-	out, err := exec.Command(bin, "--help").CombinedOutput()
+	cmd := exec.Command(bin, "--help")
+	cmd.Env = testEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("--help failed: %v: %s", err, out)
 	}
@@ -1211,25 +1215,29 @@ func checkPruneExpireDefault(t *testing.T, bin string) {
 
 func checkPruneExpireZeroRejected(t *testing.T, bin string) {
 	t.Helper()
-	out, err := exec.Command(
+	cmd := exec.Command(
 		bin,
 		"--repo="+initFlagTestRepo(t),
 		"--listen=127.0.0.1:0",
 		"--repack-interval=30m",
 		"--prune-expire=0",
-	).CombinedOutput()
+	)
+	cmd.Env = testEnv()
+	out, err := cmd.CombinedOutput()
 	requireCommandFailedContaining(t, err, out, "prune-expire must be at least 1s")
 }
 
 func checkPruneExpireSubSecondRejected(t *testing.T, bin string) {
 	t.Helper()
-	out, err := exec.Command(
+	cmd := exec.Command(
 		bin,
 		"--repo="+initFlagTestRepo(t),
 		"--listen=127.0.0.1:0",
 		"--repack-interval=30m",
 		"--prune-expire=500ms",
-	).CombinedOutput()
+	)
+	cmd.Env = testEnv()
+	out, err := cmd.CombinedOutput()
 	requireCommandFailedContaining(t, err, out, "prune-expire must be at least 1s")
 }
 
@@ -1258,7 +1266,7 @@ func checkPruneExpireEnv(t *testing.T, bin string) {
 func checkPruneExpireInvalidEnv(t *testing.T, bin string) {
 	t.Helper()
 	cmd := exec.Command(bin, "--repo="+initFlagTestRepo(t), "--listen=127.0.0.1:0")
-	cmd.Env = append(os.Environ(), "PRUNE_EXPIRE=bogus")
+	cmd.Env = testEnv("PRUNE_EXPIRE=bogus")
 	out, err := cmd.CombinedOutput()
 	requireCommandFailedContaining(t, err, out, "parse app failed")
 }
@@ -1349,7 +1357,7 @@ func startFlagTestBinary(
 		bin,
 		append([]string{"--repo=" + repo, "--listen=127.0.0.1:0"}, args...)...,
 	)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = testEnv(extraEnv...)
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start binary: %v", err)
@@ -1397,4 +1405,103 @@ func TestSuite(t *testing.T) {
 	// genuine hang.
 	suiteConfig.Timeout = 300 * time.Second
 	RunSpecs(t, "Main Suite", suiteConfig, reporterConfig)
+}
+
+// testEnv returns the process environment with SENTRY_DSN and SENTRY_PROXY
+// removed, followed by extra, so a spawned git-rest binary never reports its
+// expected startup validation errors to the production Sentry proxy.
+func testEnv(extra ...string) []string {
+	environ := os.Environ()
+	env := make([]string, 0, len(environ)+len(extra))
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == "SENTRY_DSN" || key == "SENTRY_PROXY" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, extra...)
+}
+
+// TestTestBinaryEnvHasNoSentryVars verifies that every helper starting a
+// git-rest binary strips SENTRY_DSN and SENTRY_PROXY from the child env.
+func TestTestBinaryEnvHasNoSentryVars(t *testing.T) {
+	t.Setenv("SENTRY_DSN", "https://public@example.invalid/1")
+	t.Setenv("SENTRY_PROXY", "http://127.0.0.1:9099")
+	t.Setenv("GIT_REST_TEST_ENV_MARKER", "1")
+
+	dir, err := os.MkdirTemp(".", ".gitrest-testbin-")
+	if err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	bin := filepath.Join(dir, "git-rest")
+	script := `#!/bin/sh
+env > "$0.env"
+case " $* " in
+  *" --help "*) echo "prune-expire"; exit 0 ;;
+esac
+case " $* " in
+  *" --prune-expire=0 "*|*" --prune-expire=500ms "*) echo "prune-expire must be at least 1s" >&2; exit 1 ;;
+esac
+if [ "$PRUNE_EXPIRE" = "bogus" ]; then
+  echo "parse app failed" >&2
+  exit 1
+fi
+sleep 2
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+
+	dumpPath := bin + ".env"
+	assertChildEnvClean := func(name string) {
+		t.Helper()
+		data, err := os.ReadFile(dumpPath)
+		if err != nil {
+			t.Fatalf("%s: read env dump: %v", name, err)
+		}
+		var hasMarker bool
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "SENTRY_DSN=") {
+				t.Fatalf("%s: child env leaked SENTRY_DSN: %s", name, line)
+			}
+			if strings.HasPrefix(line, "SENTRY_PROXY=") {
+				t.Fatalf("%s: child env leaked SENTRY_PROXY: %s", name, line)
+			}
+			if line == "GIT_REST_TEST_ENV_MARKER=1" {
+				hasMarker = true
+			}
+		}
+		if !hasMarker {
+			t.Fatalf("%s: child env dump missing GIT_REST_TEST_ENV_MARKER", name)
+		}
+	}
+
+	runAndAssert := func(name string, fn func()) {
+		t.Helper()
+		_ = os.Remove(dumpPath)
+		fn()
+		assertChildEnvClean(name)
+	}
+
+	runAndAssert("startFlagTestBinary", func() {
+		cmd, stderr, done := startFlagTestBinary(t, bin, t.TempDir(), nil)
+		assertBinaryKeepsRunning(t, cmd, stderr, done)
+	})
+	runAndAssert("runBinaryFor", func() {
+		runBinaryFor(t, bin, t.TempDir(), nil)
+	})
+	runAndAssert("checkPruneExpireHelp", func() {
+		checkPruneExpireHelp(t, bin)
+	})
+	runAndAssert("checkPruneExpireZeroRejected", func() {
+		checkPruneExpireZeroRejected(t, bin)
+	})
+	runAndAssert("checkPruneExpireSubSecondRejected", func() {
+		checkPruneExpireSubSecondRejected(t, bin)
+	})
+	runAndAssert("checkPruneExpireInvalidEnv", func() {
+		checkPruneExpireInvalidEnv(t, bin)
+	})
 }

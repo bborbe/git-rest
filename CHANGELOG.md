@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: strip `SENTRY_DSN` and `SENTRY_PROXY` from the environment of every git-rest binary the `main_test.go` tests spawn, so the test suite's expected startup validation errors no longer reach the production Sentry proxy
+
 ## v0.53.1
 
 - fix: resolve a frontmatter conflict that carries `lock_*` keys instead of quarantining — with the lock path enabled the scalar resolver leaves `lock_*` keys to the remote side's copy (release removes them, a live remote lock is kept verbatim), keeps merging the remaining keys, and allows a side emptied by the remote lock release; an unreadable or unparseable remote side still fails closed when the conflict carried a lock field
