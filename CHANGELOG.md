@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.53.0
 
 - feat: prune unreachable loose objects older than `--prune-expire` (`PRUNE_EXPIRE`, default `15m`) after each scheduled repack, rendered to git as `<seconds>.seconds.ago` and measured under `operation="prune"`
 
