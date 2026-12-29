@@ -74,6 +74,10 @@ spec:
             - name: REPACK_INTERVAL
               value: {{ . | quote }}
             {{- end }}
+            {{- with $vault.pruneExpire }}
+            - name: PRUNE_EXPIRE
+              value: {{ . | quote }}
+            {{- end }}
             - name: GIT_REMOTE_URL
               value: {{ required (printf "vaults[%s].repoUrl is required" $vault.name) $vault.repoUrl | quote }}
             - name: GIT_SSH_KEY
