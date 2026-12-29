@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [bug-nuke-prod-dx]
+summary: Added binary-level regression tests in main_test.go verifying the 15m prune-expire default when PRUNE_EXPIRE is unset with repack enabled via env or flag, plus a CHANGELOG Unreleased entry.
+execution_id: dd13ec64-4d6d-5709-ba51-601cc391cfa9-exec-134-spec-bug-nuke-prod-dx-default-test
+dark-factory-version: dev
 created: "2026-12-29T07:22:05Z"
 queued: "2026-12-29T07:32:18Z"
+started: "2026-12-29T07:41:22Z"
+completed: "2026-12-29T07:53:12Z"
 task: dd13ec64-4d6d-5709-ba51-601cc391cfa9
 ---
 

@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: helm chart 0.1.11 adds per-vault `pruneExpire` (renders PRUNE_EXPIRE only when set; unset renders no env and git-rest's default `15m` applies)
+- test: add binary-level regression coverage proving the `15m` prune-expire default is honored when `PRUNE_EXPIRE` is unset while the repack loop is enabled via `REPACK_INTERVAL` or `--repack-interval`
 
 ## v0.53.1
 

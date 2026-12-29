@@ -381,7 +381,10 @@ func TestLockConflictUnreadableRemoteFailsClosed(t *testing.T) {
 	)
 	resolveErr := resolver.Resolve(context.Background(), []string{taskRel})
 	if !errors.Is(resolveErr, git.ErrConflictResolutionFailed) {
-		t.Fatalf("Resolve with unreadable remote and lock conflict: got %v, want ErrConflictResolutionFailed", resolveErr)
+		t.Fatalf(
+			"Resolve with unreadable remote and lock conflict: got %v, want ErrConflictResolutionFailed",
+			resolveErr,
+		)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, taskRel))
 	if err != nil {
