@@ -524,6 +524,30 @@ var _ = Describe("Push metrics", func() {
 		Expect(out).To(ContainSubstring("Writing objects"))
 		Expect(out).To(ContainSubstring("To "))
 	})
+
+	It("logs git's trace2 perf regions from the push subprocess", func() {
+		const cluster = "cluster-push-trace2"
+		t := GinkgoT()
+		var buf bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(
+			slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		)
+		DeferCleanup(func() { slog.SetDefault(previous) })
+
+		f := newPushMetricsFixture(t, cluster, 0)
+		Expect(f.client.WriteFile(
+			context.Background(),
+			pushMetricsTaskPath,
+			pushMetricsBigContent(4),
+		)).To(Succeed(), "WriteFile")
+
+		out := buf.String()
+		Expect(out).To(ContainSubstring("cmd_name"))
+		Expect(out).To(ContainSubstring("region_enter"))
+		Expect(out).To(ContainSubstring("label:get_refs_list"))
+		Expect(out).To(ContainSubstring("label:push_refs"))
+	})
 })
 
 var _ = Describe("Lock attempt counter", func() {
