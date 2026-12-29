@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: set `GIT_TRACE2_PERF=1` for the `git push` subprocess so git's trace2 perf regions (`transport_push`, `get_refs_list`, `push_refs`, the `pack-objects` child, `enumerate-objects`) are written to the push output and logged with `offset_ms` by `git-rest: push output` — shows where a slow push spends its time between the ref advertisement and the ref-update reply
+
 ## v0.54.0
 
 - feat: log every captured push output line with its offset from the push start (`git-rest: push output`, `offset_ms`, `line`), so one push shows how long each phase takes — Enumerating objects, Counting objects, Compressing objects, Writing objects, the remote's `remote:` lines and the ref-update reply

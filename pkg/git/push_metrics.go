@@ -99,6 +99,24 @@ func filterLocaleEnv(env []string) []string {
 	return out
 }
 
+// pushTrace2Env turns on git's trace2 perf output for the push subprocess so
+// the transport regions and the pack-objects child are written to the push
+// output the writer timestamps.
+const pushTrace2Env = "GIT_TRACE2_PERF=1"
+
+// filterTrace2Env drops any inherited GIT_TRACE2* entries so the push's own
+// trace2 setting cannot be shadowed by a duplicate key from the environment.
+func filterTrace2Env(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_TRACE2") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // pushLine is one complete newline-terminated output line and when it arrived.
 type pushLine struct {
 	text string
@@ -254,8 +272,14 @@ func (g *git) runPushOnce(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.WaitDelay = gitWaitDelay
 	configureProcessGroup(cmd)
 	// LC_ALL=C pins git's progress and answer lines to English, which the
-	// bytes-sent and reply parsers match.
-	cmd.Env = append(filterLocaleEnv(g.childEnv()), "LC_ALL=C", "LANG=C")
+	// bytes-sent and reply parsers match. GIT_TRACE2_PERF=1 makes git emit its
+	// trace2 perf regions (transport_push, get_refs_list, push_refs, the
+	// pack-objects child, enumerate-objects) to the same stderr the push output
+	// writer timestamps, so the per-line log shows where the push time went.
+	cmd.Env = append(
+		filterLocaleEnv(filterTrace2Env(g.childEnv())),
+		"LC_ALL=C", "LANG=C", pushTrace2Env,
+	)
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 	err := cmd.Run()
