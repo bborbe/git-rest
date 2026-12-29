@@ -168,13 +168,21 @@ With `--lock-enabled=true`, an ordinary `POST /api/v1/files/{path}` that sets,
 changes or removes any `lock_*` field relative to both the file on disk and the
 last fetched remote head returns `422` with `error.code`
 `LOCK_FIELDS_READONLY` and leaves the file unchanged. A write whose lock fields
-equal the file on disk or the last fetched remote head's copy is accepted — the
-lag windows after a take and after a release. A copy whose lock fields cannot
-be determined (unreadable disk file, unknown remote head, or a file that cannot
-be read at that head) never counts as a match, so the guard fails closed. A
-page whose frontmatter YAML does not parse is compared by its raw `lock_*`
-lines: a broken page without such lines stays writable; raw lock lines match
-nothing parsed, so they can neither be planted, changed nor removed.
+equal the last fetched remote head's copy is accepted unchanged. A write whose
+lock fields equal the working copy's copy — the lag windows after a take and
+after a release, where the working tree still holds the pre-lock or pre-release
+page because the lock commit never touched it — is accepted and rewritten to
+carry the remote head's `lock_*` fields verbatim (removed when the remote head
+carries none), so a stale-copy write can never set, change or remove the live
+remote lock. When the remote head differs from the working copy only in lock
+fields, the served branch fast-forwards to the remote head before the write
+commits, so the write lands on top of the lock commit and pushes as a
+fast-forward. A copy whose lock fields cannot be determined (unreadable disk
+file, unknown remote head, or a file that cannot be read at that head) never
+counts as a match, so the guard fails closed. A page whose frontmatter YAML
+does not parse is compared by its raw `lock_*` lines: a broken page without
+such lines stays writable; raw lock lines match nothing parsed, so they can
+neither be planted, changed nor removed.
 
 A merge conflict over lock fields resolves to the remote side's `lock_*` fields
 verbatim, never a union of `lock_keys`. The ordinary `DELETE` path is

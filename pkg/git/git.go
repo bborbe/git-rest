@@ -1074,12 +1074,21 @@ func (g *git) writeFileLocked(
 	}
 
 	// Refuse an ordinary write that would set, change or remove a lock_* field
-	// relative to both the file on disk and the last fetched remote head. This
-	// runs before any filesystem mutation, so a refused write leaves the file
-	// byte-identical.
-	if err := g.guardLockFields(ctx, path, content, fileExists); err != nil {
+	// relative to the working copy and the last fetched remote head. A write
+	// that matches only the stale working copy is accepted and rewritten to
+	// carry the remote head's lock fields; when the remote head differs from the
+	// working copy only in lock fields the branch fast-forwards to it first, so
+	// the write commits on top of the lock commit and pushes as a fast-forward.
+	// This runs before any filesystem mutation, so a refused write leaves the
+	// file byte-identical.
+	outcome, err := g.guardLockFields(ctx, path, content, fileExists)
+	if err != nil {
 		g.metrics.IncGitOperationError("write_file")
 		return err
+	}
+	content = outcome.content
+	if outcome.fastForward && outcome.remoteHead != "" {
+		g.fastForwardToRemoteHead(ctx, outcome.remoteHead)
 	}
 
 	// Capture the on-disk state before mutating anything, so a later failure can
@@ -1144,6 +1153,30 @@ func (g *git) writeFileLocked(
 	}
 
 	return nil
+}
+
+// fastForwardToRemoteHead moves the served branch and the working tree to head
+// when the move is a fast-forward, so a write that carries the remote head's
+// lock fields commits on top of that head and pushes as a fast-forward instead
+// of diverging into a frontmatter merge conflict. It is best-effort: a diverged
+// branch, a conflicting local change or any git failure leaves the repository
+// as it was and the write continues on the current head.
+func (g *git) fastForwardToRemoteHead(ctx context.Context, head string) {
+	out, err := g.runCmdRaw(ctx, g.repoPath, "merge", "--ff-only", "--no-edit", head)
+	if err != nil {
+		slog.InfoContext(
+			ctx,
+			"git-rest: lock-carry fast-forward skipped",
+			"head",
+			head,
+			"error",
+			err.Error(),
+			"output",
+			strings.TrimSpace(string(out)),
+		)
+		return
+	}
+	slog.InfoContext(ctx, "git-rest: lock-carry fast-forward", "head", head)
 }
 
 // preWriteState classifies what writeFileLocked found on disk before writing.

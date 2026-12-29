@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: accept an ordinary task write whose lock fields match the stale working copy (the lag window after a lock take or release) and carry the remote head's `lock_*` fields into it verbatim — fast-forwarding the served branch to the remote head first when the remote differs from the working copy only in lock fields — so a result or spawn-notification write right after a lock take is saved instead of refused `422 LOCK_FIELDS_READONLY` and the finished task is not started again; a write that sets, changes or removes a lock field relative to both the remote head and the working copy is still refused
+
 ## v0.53.2
 
 - fix: strip `SENTRY_DSN` and `SENTRY_PROXY` from the environment of every git-rest binary the `main_test.go` tests spawn, so the test suite's expected startup validation errors no longer reach the production Sentry proxy
