@@ -8,6 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: helm chart 0.1.11 adds per-vault `pruneExpire` (renders PRUNE_EXPIRE only when set; unset renders no env and git-rest's default `15m` applies)
+- test: add binary-level regression coverage proving the `15m` prune-expire default is honored when `PRUNE_EXPIRE` is unset while the repack loop is enabled via `REPACK_INTERVAL` or `--repack-interval`
+- fix: strip `SENTRY_DSN` and `SENTRY_PROXY` from the `envWithout` test helper so the prune-expire default tests do not send expected startup validation errors to the production Sentry proxy
+
 ## v0.53.1
 
 - fix: resolve a frontmatter conflict that carries `lock_*` keys instead of quarantining — with the lock path enabled the scalar resolver leaves `lock_*` keys to the remote side's copy (release removes them, a live remote lock is kept verbatim), keeps merging the remaining keys, and allows a side emptied by the remote lock release; an unreadable or unparseable remote side still fails closed when the conflict carried a lock field

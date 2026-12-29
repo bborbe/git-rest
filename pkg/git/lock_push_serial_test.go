@@ -130,7 +130,11 @@ func TestLockReleaseSerializesWithLockTake(t *testing.T) {
 	}()
 	select {
 	case o := <-takeDone:
-		t.Fatalf("lock take completed while the release push was parked: %+v, logs:\n%s", o, buf.String())
+		t.Fatalf(
+			"lock take completed while the release push was parked: %+v, logs:\n%s",
+			o,
+			buf.String(),
+		)
 	case <-time.After(500 * time.Millisecond):
 	}
 

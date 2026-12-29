@@ -8,9 +8,9 @@ description: >-
   monitoring Alert CRs. Used to sync Obsidian vaults into the cluster
   (`vault-obsidian-<name>`), consumed by the agent-task-controller and others.
 type: application
-# 0.1.10 adds per-vault `repackInterval` (renders REPACK_INTERVAL only when set;
-# default off renders no new env).
-version: 0.1.10
+# 0.1.11 adds per-vault `pruneExpire` (renders PRUNE_EXPIRE only when set;
+# unset renders no env and git-rest's default 15m applies).
+version: 0.1.11
 appVersion: "v0.35.0"
 home: https://github.com/bborbe/git-rest
 sources:

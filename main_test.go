@@ -1150,6 +1150,18 @@ func TestPruneExpireFlags(t *testing.T) {
 	t.Run("default is 15m and the repack loop is disabled", func(t *testing.T) {
 		checkPruneExpireDefault(t, bin)
 	})
+	t.Run(
+		"15m default is honored with REPACK_INTERVAL set and PRUNE_EXPIRE unset",
+		func(t *testing.T) {
+			checkPruneExpireDefaultWhenRepackEnvEnabled(t, bin)
+		},
+	)
+	t.Run(
+		"15m default is honored with --repack-interval set and PRUNE_EXPIRE unset",
+		func(t *testing.T) {
+			checkPruneExpireDefaultWhenRepackFlagEnabled(t, bin)
+		},
+	)
 	t.Run("zero expiry is rejected when the repack loop is enabled", func(t *testing.T) {
 		checkPruneExpireZeroRejected(t, bin)
 	})
@@ -1207,6 +1219,29 @@ func checkPruneExpireDefault(t *testing.T, bin string) {
 	t.Helper()
 	stderr := runBinaryFor(t, bin, initFlagTestRepo(t), nil)
 	requireStderrContains(t, stderr, "PruneExpire '15m'", "git-rest: scheduled repack disabled")
+}
+
+func checkPruneExpireDefaultWhenRepackEnvEnabled(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryWithEnv(
+		t,
+		bin,
+		initFlagTestRepo(t),
+		append(envWithout("PRUNE_EXPIRE", "REPACK_INTERVAL"), "REPACK_INTERVAL=30m"),
+	)
+	requireStderrContains(t, stderr, "PruneExpire '15m'", "git-rest: scheduled repack enabled")
+}
+
+func checkPruneExpireDefaultWhenRepackFlagEnabled(t *testing.T, bin string) {
+	t.Helper()
+	stderr := runBinaryWithEnv(
+		t,
+		bin,
+		initFlagTestRepo(t),
+		envWithout("PRUNE_EXPIRE", "REPACK_INTERVAL"),
+		"--repack-interval=30m",
+	)
+	requireStderrContains(t, stderr, "PruneExpire '15m'", "git-rest: scheduled repack enabled")
 }
 
 func checkPruneExpireZeroRejected(t *testing.T, bin string) {
@@ -1296,6 +1331,60 @@ func runBinaryFor(
 ) string {
 	t.Helper()
 	cmd, stderr, done := startFlagTestBinary(t, bin, repo, extraEnv, args...)
+	select {
+	case err := <-done:
+		t.Fatalf("binary exited early: %v: stderr=%s", err, stderr.String())
+	case <-time.After(time.Second):
+	}
+	_ = cmd.Process.Kill()
+	<-done
+	return stderr.String()
+}
+
+// envWithout returns os.Environ() with every entry whose key is in keys
+// removed, plus SENTRY_DSN and SENTRY_PROXY so a spawned test binary never
+// reports its expected startup validation errors to the production Sentry
+// proxy, so a test can assert behavior with those variables unset regardless
+// of the parent process environment.
+func envWithout(keys ...string) []string {
+	excluded := append([]string{"SENTRY_DSN", "SENTRY_PROXY"}, keys...)
+	out := make([]string, 0, len(os.Environ()))
+	for _, entry := range os.Environ() {
+		skip := false
+		for _, key := range excluded {
+			if strings.HasPrefix(entry, key+"=") {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// runBinaryWithEnv starts the binary with exactly env as its environment,
+// waits one second, kills it, waits for exit and returns the captured stderr.
+func runBinaryWithEnv(
+	t *testing.T,
+	bin, repo string,
+	env []string,
+	args ...string,
+) string {
+	t.Helper()
+	stderr := &bytes.Buffer{}
+	cmd := exec.Command(
+		bin,
+		append([]string{"--repo=" + repo, "--listen=127.0.0.1:0"}, args...)...,
+	)
+	cmd.Env = env
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start binary: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
 		t.Fatalf("binary exited early: %v: stderr=%s", err, stderr.String())
