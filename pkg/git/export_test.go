@@ -329,7 +329,8 @@ func CheckLockFieldsUnchangedForTest(
 	if !ok {
 		panic("CheckLockFieldsUnchangedForTest: Git is not a *git")
 	}
-	return impl.checkLockFieldsUnchanged(ctx, path, incoming, fileExists)
+	_, err := impl.reconcileLockFields(ctx, path, incoming, fileExists)
+	return err
 }
 
 // HoldRepoLockForTest acquires the repository mutex as an ordinary waiter and

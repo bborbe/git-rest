@@ -150,6 +150,28 @@ var _ = Describe("Lock guard", func() {
 			Expect(got).To(ContainSubstring("body after write"))
 		})
 
+		It(
+			"accepts a stale disk copy after release and removes the lock fields with the remote",
+			func() {
+				t := GinkgoT()
+				_, clone, client := newLockFixture(t)
+				_, err := client.TakeLock(ctx, guardTaskPath, lockTestRequest("lock-1"))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(client.Pull(ctx)).To(Succeed())
+				Expect(string(readGuardTask(t, clone))).To(ContainSubstring("lock_"))
+				_, err = client.ReleaseLock(ctx, guardTaskPath, "lock-1")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(readGuardTask(t, clone))).To(ContainSubstring("lock_"))
+				incoming := strings.Replace(
+					guardLockedTask, "body", "body after stale release", 1,
+				)
+				Expect(client.WriteFile(ctx, guardTaskPath, []byte(incoming))).To(Succeed())
+				got := string(readGuardTask(t, clone))
+				Expect(got).NotTo(ContainSubstring("lock_"))
+				Expect(got).To(ContainSubstring("body after stale release"))
+			},
+		)
+
 		It("accepts remote-head cleared lock fields after release", func() {
 			t := GinkgoT()
 			_, clone, client := newLockFixture(t)

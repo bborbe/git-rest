@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,13 +19,13 @@ import (
 	"github.com/bborbe/git-rest/pkg/git"
 )
 
-// TestLockGuardRefusesStaleDiskWriteAfterTake reproduces the race in which the
-// controller's spawn-notification ordinary write reaches git-rest while the
-// working tree still holds the pre-lock copy of the task file: the remote head
-// carries the lock fields the take just committed and the incoming write omits
-// them. The guard must treat the remote head as authoritative and refuse the
-// write instead of accepting it against the stale disk copy.
-func TestLockGuardRefusesStaleDiskWriteAfterTake(t *testing.T) {
+// TestLockGuardCarriesRemoteLockIntoStaleDiskWriteAfterTake reproduces the race
+// in which the controller's result write reaches git-rest while the working
+// tree still holds the pre-lock copy of the task file: the remote head carries
+// the lock fields the take just committed and the incoming write omits them.
+// The guard must accept the write, carry the remote head's lock fields into the
+// committed page verbatim, and leave the live remote lock unchanged.
+func TestLockGuardCarriesRemoteLockIntoStaleDiskWriteAfterTake(t *testing.T) {
 	bare, clone, client := newLockFixture(t)
 	ctx := context.Background()
 	if _, err := client.TakeLock(
@@ -37,20 +38,36 @@ func TestLockGuardRefusesStaleDiskWriteAfterTake(t *testing.T) {
 	if disk := string(readGuardTask(t, clone)); strings.Contains(disk, "lock_") {
 		t.Fatalf("precondition: disk copy should be the pre-lock version, got:\n%s", disk)
 	}
+	locked := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md")
+	lockedFields, lockedHasFM, lockedErr := git.ParseLockFieldsForTest([]byte(locked))
+	if lockedErr != nil || !lockedHasFM {
+		t.Fatalf("parse lock commit: hasFM=%v err=%v\n%s", lockedHasFM, lockedErr, locked)
+	}
 	incoming := "---\ntitle: Task One\nstatus: in_progress\nphase: execution\n" +
 		"claude_session_id: 11111111-1111-1111-1111-111111111111\n" +
 		"current_job: pr-reviewer-agent-1\n" +
-		"job_started_at: \"2026-12-26T17:03:06Z\"\n---\n# Task\n\nbody\n"
-	err := client.WriteFile(ctx, "25 Tasks/task.md", []byte(incoming))
-	if !errors.Is(err, git.ErrLockFieldsReadonly) {
-		t.Fatalf(
-			"WriteFile dropping the remote lock fields: got %v, want ErrLockFieldsReadonly",
-			err,
-		)
+		"job_started_at: \"2026-12-26T17:03:06Z\"\n---\n# Task\n\nresult body\n"
+	if err := client.WriteFile(ctx, "25 Tasks/task.md", []byte(incoming)); err != nil {
+		t.Fatalf("stale-disk result write after lock take: %v", err)
 	}
 	remote := mustGit(t, bare, "show", "refs/heads/main:25 Tasks/task.md")
-	if !strings.Contains(remote, `lock_id: "lock-1"`) {
-		t.Fatalf("remote lock lost after refused write:\n%s", remote)
+	fields, remoteHasFM, remoteErr := git.ParseLockFieldsForTest([]byte(remote))
+	if remoteErr != nil || !remoteHasFM {
+		t.Fatalf("parse remote task: hasFM=%v err=%v\n%s", remoteHasFM, remoteErr, remote)
+	}
+	if fields.LockCluster != lockedFields.LockCluster ||
+		fields.LockJob != lockedFields.LockJob ||
+		fields.LockID != lockedFields.LockID ||
+		fields.LockValidUntil != lockedFields.LockValidUntil ||
+		!slices.Equal(fields.LockKeys, lockedFields.LockKeys) {
+		t.Fatalf("remote lock changed: got %+v, want %+v\n%s", fields, lockedFields, remote)
+	}
+	if !strings.Contains(remote, "current_job: pr-reviewer-agent-1") ||
+		!strings.Contains(remote, "result body") {
+		t.Fatalf("result write not saved on the remote:\n%s", remote)
+	}
+	if got := string(readGuardTask(t, clone)); !strings.Contains(got, `lock_id: "lock-1"`) {
+		t.Fatalf("working copy did not take the remote lock fields:\n%s", got)
 	}
 }
 

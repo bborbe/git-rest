@@ -5,6 +5,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"maps"
@@ -68,49 +69,158 @@ func effectiveGuardFields(content []byte) (guardFields, bool) {
 	return guardFieldsFrom(lenient), true
 }
 
+// lockGuardOutcome is the ordinary-write lock-field guard's decision: the
+// content to write (the incoming bytes, or the incoming bytes rewritten to
+// carry the remote head's lock fields) and, when the rewrite carried the remote
+// head's lock fields, the remote head and whether the branch may fast-forward
+// to it before the write.
+type lockGuardOutcome struct {
+	content     []byte
+	remoteHead  string
+	fastForward bool
+}
+
 // guardLockFields runs the ordinary-write lock-field guard when the lock path
-// is enabled. It returns a wrapped ErrLockFieldsReadonly when the write would
-// change a lock_* field relative to both disk and remote.
+// is enabled. It returns the content to write — incoming unchanged, or incoming
+// rewritten to carry the remote head's lock fields when it matched the stale
+// working copy — and a wrapped ErrLockFieldsReadonly when the write would
+// change a lock_* field relative to both the working copy and the remote head.
 func (g *git) guardLockFields(
 	ctx context.Context,
 	path string,
 	incoming []byte,
 	fileExists bool,
-) error {
+) (lockGuardOutcome, error) {
 	if !g.lockEnabled {
-		return nil
+		return lockGuardOutcome{content: incoming}, nil
 	}
-	if err := g.checkLockFieldsUnchanged(ctx, path, incoming, fileExists); err != nil {
-		return errors.Wrap(ctx, err, "lock fields readonly")
+	outcome, err := g.reconcileLockFields(ctx, path, incoming, fileExists)
+	if err != nil {
+		return lockGuardOutcome{}, errors.Wrap(ctx, err, "lock fields readonly")
 	}
-	return nil
+	return outcome, nil
 }
 
-// checkLockFieldsUnchanged refuses an ordinary write that would set, change or
-// remove a lock_* field relative to the last fetched remote head's copy, which
-// is authoritative for locks. The disk copy is consulted only when the remote
-// copy cannot be read: right after a lock take the working tree still holds the
-// pre-lock copy (the lock commit is created with commit-tree and never touches
-// the working tree), so accepting a write that matches the stale disk copy
-// would silently drop the live lock the remote head carries. A copy whose state
-// cannot be read never matches.
-func (g *git) checkLockFieldsUnchanged(
+// reconcileLockFields accepts an ordinary write whose lock fields equal the
+// last fetched remote head's copy, and an ordinary write whose lock fields
+// equal the working copy's copy — the stale-copy write of the lag window after
+// a lock take or release, where the lock commit was created with commit-tree
+// and never touched the working tree. A stale-copy write is rewritten to carry
+// the remote head's lock fields verbatim, so it can never set, change or remove
+// the live remote lock; every other lock-field change is refused. A copy whose
+// state cannot be read never matches.
+func (g *git) reconcileLockFields(
 	ctx context.Context,
 	path string,
 	incoming []byte,
 	fileExists bool,
-) error {
-	if remoteContent, ok := g.remoteTaskFileContent(ctx, path); ok {
+) (lockGuardOutcome, error) {
+	if remoteContent, head, ok := g.remoteTaskFileContent(ctx, path); ok {
 		if lockGuardAccepts(incoming, remoteContent) {
-			return nil
+			return lockGuardOutcome{content: incoming}, nil
 		}
-		return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
+		if outcome, ok := g.staleCopyOutcome(
+			ctx,
+			path,
+			incoming,
+			fileExists,
+			remoteContent,
+			head,
+		); ok {
+			return outcome, nil
+		}
+		return lockGuardOutcome{}, errors.Wrapf(
+			ctx,
+			ErrLockFieldsReadonly,
+			"lock fields changed on %s",
+			path,
+		)
 	}
 	if diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists); ok &&
 		lockGuardAccepts(incoming, diskContent) {
-		return nil
+		return lockGuardOutcome{content: incoming}, nil
 	}
-	return errors.Wrapf(ctx, ErrLockFieldsReadonly, "lock fields changed on %s", path)
+	return lockGuardOutcome{}, errors.Wrapf(
+		ctx,
+		ErrLockFieldsReadonly,
+		"lock fields changed on %s",
+		path,
+	)
+}
+
+// staleCopyOutcome handles the write whose lock fields match the working copy
+// while the remote head carries different lock fields: it rewrites the incoming
+// content to carry the remote head's lock fields verbatim and reports the
+// remote head to fast-forward to when the remote differs from the working copy
+// only in lock fields. ok is false when the write does not match the working
+// copy or the rewrite cannot be verified.
+func (g *git) staleCopyOutcome(
+	ctx context.Context,
+	path string,
+	incoming []byte,
+	fileExists bool,
+	remoteContent []byte,
+	head string,
+) (lockGuardOutcome, bool) {
+	if !fileExists {
+		return lockGuardOutcome{}, false
+	}
+	diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists)
+	if !ok || !lockGuardAccepts(incoming, diskContent) {
+		return lockGuardOutcome{}, false
+	}
+	rewritten, ok := carryRemoteLockFields(ctx, incoming, remoteContent)
+	if !ok || !lockGuardAccepts(rewritten, remoteContent) {
+		return lockGuardOutcome{}, false
+	}
+	return lockGuardOutcome{
+		content:     rewritten,
+		remoteHead:  head,
+		fastForward: lockFieldsOnlyDifference(remoteContent, diskContent),
+	}, true
+}
+
+// carryRemoteLockFields rewrites incoming to carry the remote head's lock
+// fields verbatim: the five lock fields take the remote head's values, and are
+// removed when the remote head carries none. The incoming's other fields and
+// body stay as written. ok is false when the remote lock state cannot be read
+// or the rewrite would change anything besides the lock fields.
+func carryRemoteLockFields(ctx context.Context, incoming, remote []byte) ([]byte, bool) {
+	fields, hasFM, err := parseLockFields(remote)
+	if err != nil || !hasFM {
+		return nil, false
+	}
+	var (
+		rewritten []byte
+		rerr      error
+	)
+	if lockFieldsPresentFive(fields) {
+		rewritten, rerr = withLockFields(incoming, fields)
+	} else {
+		rewritten, rerr = withoutLockFields(incoming)
+	}
+	if rerr != nil {
+		return nil, false
+	}
+	if err := verifyLockRewrite(ctx, incoming, rewritten, &fields); err != nil {
+		return nil, false
+	}
+	return rewritten, true
+}
+
+// lockFieldsOnlyDifference reports whether remote and disk differ only in their
+// lock_* lines, so fast-forwarding the working copy to the remote head cannot
+// drop a remote change other than the lock.
+func lockFieldsOnlyDifference(remote, disk []byte) bool {
+	remoteRest, err := withoutLockFields(remote)
+	if err != nil {
+		return false
+	}
+	diskRest, err := withoutLockFields(disk)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(remoteRest, diskRest)
 }
 
 // diskTaskFileContent returns the working-tree copy of path and whether it is
@@ -143,18 +253,21 @@ func (g *git) diskTaskFileContent(
 }
 
 // remoteTaskFileContent returns the task file's content at the last known
-// remote head and whether it is known. A file absent at that head is unknown:
-// the known head may predate the page. An unknown head or a read failure is
-// unknown too (logged WARN for a non-ErrNotFound error).
-func (g *git) remoteTaskFileContent(ctx context.Context, path string) ([]byte, bool) {
+// remote head, that head, and whether the copy is known. A file absent at that
+// head is unknown: the known head may predate the page. An unknown head or a
+// read failure is unknown too (logged WARN for a non-ErrNotFound error).
+func (g *git) remoteTaskFileContent(
+	ctx context.Context,
+	path string,
+) ([]byte, string, bool) {
 	head, err := g.lastKnownRemoteHead(ctx)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	content, err := g.showFileAt(ctx, head, path)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, false
+			return nil, "", false
 		}
 		slog.WarnContext(
 			ctx,
@@ -166,9 +279,9 @@ func (g *git) remoteTaskFileContent(ctx context.Context, path string) ([]byte, b
 			"error",
 			err.Error(),
 		)
-		return nil, false
+		return nil, "", false
 	}
-	return content, true
+	return content, head, true
 }
 
 // lockGuardAccepts reports whether incoming is an acceptable ordinary write
