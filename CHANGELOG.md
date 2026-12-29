@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.54.0
 
 - feat: log every captured push output line with its offset from the push start (`git-rest: push output`, `offset_ms`, `line`), so one push shows how long each phase takes — Enumerating objects, Counting objects, Compressing objects, Writing objects, the remote's `remote:` lines and the ref-update reply
 
