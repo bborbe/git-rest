@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.56.1
 
 - fix: collapse a duplicated top-level frontmatter key left by a clean or resolved merge to the newer merge parent's value, removing the older occurrence, and quarantine the file instead when the duplicate cannot be collapsed — both merge paths share the check, so a merged task file always unmarshals
 - fix: resolve a frontmatter conflict region whose one side only adds keys the merge base lacks while the other side is empty, keeping the added keys instead of quarantining the file; a one-sided deletion still declines and `lock_*` handling is unchanged
