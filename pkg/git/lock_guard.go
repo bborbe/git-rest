@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	"gopkg.in/yaml.v3"
@@ -166,7 +167,7 @@ func (g *git) staleCopyOutcome(
 		return lockGuardOutcome{}, false
 	}
 	diskContent, ok := g.diskTaskFileContent(ctx, path, fileExists)
-	if !ok || !lockGuardAccepts(incoming, diskContent) {
+	if !ok || !g.staleWriteBaseMatches(path, incoming, diskContent) {
 		return lockGuardOutcome{}, false
 	}
 	rewritten, ok := carryRemoteLockFields(ctx, incoming, remoteContent)
@@ -178,6 +179,30 @@ func (g *git) staleCopyOutcome(
 		remoteHead:  head,
 		fastForward: lockFieldsOnlyDifference(remoteContent, diskContent),
 	}, true
+}
+
+// staleWriteBaseMatches reports whether incoming was built from a working copy
+// the guard accepts as a stale base: the working copy itself, or — when a pull
+// merge or fast-forward advanced the working copy between the caller's read
+// and this guard — the pre-merge copy, and only when the advance changed
+// nothing but the lock fields on this path (pre-merge copy vs current working
+// copy, the same lock-only test the fast-forward uses). A path whose advance
+// changed any other field or the body has no accepted stale base, so a stale
+// write can never silently overwrite newer content.
+func (g *git) staleWriteBaseMatches(path string, incoming, diskContent []byte) bool {
+	if lockGuardAccepts(incoming, diskContent) {
+		return true
+	}
+	if g.staleLockCopies == nil {
+		return false
+	}
+	now := time.Time(g.currentDateTimeGetter.Now())
+	preMerge, ok := g.staleLockCopies.lookup(path, now)
+	if !ok {
+		return false
+	}
+	return lockFieldsOnlyDifference(preMerge, diskContent) &&
+		lockGuardAccepts(incoming, preMerge)
 }
 
 // carryRemoteLockFields rewrites incoming to carry the remote head's lock
@@ -221,6 +246,14 @@ func lockFieldsOnlyDifference(remote, disk []byte) bool {
 		return false
 	}
 	return bytes.Equal(remoteRest, diskRest)
+}
+
+// lockFieldsChangedOnly reports whether pre and post differ only in their
+// lock_* fields: the content outside the lock fields is byte-identical and the
+// lock fields the guard reads changed. A change to any other field or the body
+// returns false, so such a path is never remembered as a pre-merge copy.
+func lockFieldsChangedOnly(pre, post []byte) bool {
+	return lockFieldsOnlyDifference(pre, post) && !lockGuardAccepts(pre, post)
 }
 
 // diskTaskFileContent returns the working-tree copy of path and whether it is
