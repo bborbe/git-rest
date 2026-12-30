@@ -166,8 +166,9 @@ type Git interface {
 	// config, so no git command starts a gc on its own. GarbageCollect is then the
 	// only thing that runs one.
 	ConfigureMaintenance(ctx context.Context) error
-	// GarbageCollect runs one `git gc`. It does not take the operation mutex, so
-	// file reads and writes continue while it runs.
+	// GarbageCollect runs one `git gc`. It is serialized with Repack on the
+	// maintenance mutex (one waits for the other, honouring ctx), and it does not
+	// take the operation mutex, so file reads and writes continue while it runs.
 	GarbageCollect(ctx context.Context) error
 	// LastGarbageCollect returns when GarbageCollect was last started, read from a
 	// marker file inside .git so the schedule survives a restart. A repository
@@ -175,8 +176,10 @@ type Git interface {
 	// away rather than at startup.
 	LastGarbageCollect(ctx context.Context) (time.Time, error)
 	// Repack runs one `git repack -d` and then one `git prune` for unreachable
-	// loose objects older than the configured prune expiry. It does not take
-	// the operation mutex, so reads and writes continue while it runs.
+	// loose objects older than the configured prune expiry. It is serialized with
+	// GarbageCollect on the maintenance mutex (one waits for the other, honouring
+	// ctx), holding the lock across both git repack -d and git prune, and it does
+	// not take the operation mutex, so reads and writes continue while it runs.
 	Repack(ctx context.Context) error
 	// LastRepack returns when Repack was last started, read from a marker file
 	// inside .git so the schedule survives a restart. A repository with no
@@ -254,6 +257,13 @@ type GitOptions struct {
 	// the `git prune` step after each repack. Zero or negative uses the default
 	// pruneExpire (15m).
 	PruneExpire libtime.Duration
+	// RepackInterval is the configured --repack-interval. When it is greater
+	// than zero the incremental repack loop is enabled, so GarbageCollect runs
+	// `git gc --no-prune`: the loop's own `git prune` supersedes the gc's
+	// two-week prune and dropping the gc's prune phase halves the time the
+	// repack loop waits for the gc. Zero or negative leaves `git gc` as it is
+	// today, with its prune.
+	RepackInterval libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff. Test-only; nil uses
 	// pushBackoff.
 	lockBackoff func(attempt int) time.Duration
@@ -325,6 +335,15 @@ func WithPruneExpire(expire libtime.Duration) GitOption {
 	}
 }
 
+// WithRepackInterval sets the configured repack interval. A positive interval
+// means the incremental repack loop is enabled, so GarbageCollect runs
+// `git gc --no-prune`.
+func WithRepackInterval(interval libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.RepackInterval = interval
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -354,6 +373,7 @@ func New(
 		lockFetchTimeout:      gitOptions.LockFetchTimeout,
 		cluster:               gitOptions.Cluster,
 		pruneExpire:           gitOptions.PruneExpire,
+		repackInterval:        gitOptions.RepackInterval,
 		lockBackoff:           gitOptions.lockBackoff,
 		lockIndex:             newLockIndex(),
 	}
@@ -374,6 +394,13 @@ type git struct {
 	// mu is the repository mutex. The lock path takes it as a priority waiter so
 	// a lock commit and push never wait behind a queued ordinary-write flush.
 	mu repoMutex
+	// maintenanceMu serializes GarbageCollect and Repack so they never run
+	// concurrently on the same repository: on a shallow repository both
+	// `git repack` and `git prune` rewrite .git/shallow, and a concurrent
+	// rewrite makes the other process die with "fatal: shallow file has
+	// changed since we read it". It is separate from mu: file reads and
+	// writes continue while a gc or a repack holds it.
+	maintenanceMu repoMutex
 	// lockPushGate serializes the lock path's fetch, commit and push so two
 	// concurrent lock take/release operations never build a commit on the same
 	// fetched head and get their pushes rejected by each other. g.mu is still
@@ -393,6 +420,7 @@ type git struct {
 	lockFetchTimeout      libtime.Duration
 	cluster               string
 	pruneExpire           libtime.Duration
+	repackInterval        libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
 	lockBackoff func(attempt int) time.Duration
 	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
@@ -1362,6 +1390,15 @@ func (g *git) lockWithContext(ctx context.Context) error {
 		return err
 	}
 	recordLockWaitForContext(ctx, time.Since(time.Time(start)))
+	return nil
+}
+
+// lockMaintenance acquires the maintenance mutex, honouring ctx, so a gc and a
+// repack never run concurrently. It does not take the operation mutex g.mu.
+func (g *git) lockMaintenance(ctx context.Context) error {
+	if err := g.maintenanceMu.Lock(ctx); err != nil {
+		return errors.Wrap(ctx, err, "maintenance lock")
+	}
 	return nil
 }
 
@@ -3736,12 +3773,14 @@ func (g *git) ConfigureMaintenance(ctx context.Context) error {
 	return nil
 }
 
-// GarbageCollect runs one `git gc` and records its duration.
+// GarbageCollect runs one `git gc` and records its duration. It runs
+// `git gc --no-prune` while the repack loop is enabled (RepackInterval > 0) and
+// plain `git gc` otherwise.
 //
-// It deliberately does not hold g.mu: a gc on a large repository takes many
-// minutes, and holding the mutex would block every file operation for that
-// long. git serialises concurrent gc runs itself through gc.pid, and its prune
-// grace period keeps objects written by a concurrent command.
+// It is serialized with Repack on the maintenance mutex: one waits for the
+// other, honouring ctx. It deliberately does not take g.mu: a gc on a large
+// repository takes many minutes, and holding the mutex would block every file
+// operation for that long, so file reads and writes continue while it runs.
 //
 // The marker is stamped before the gc starts, so the schedule is anchored on
 // the last attempt and not the last success. A gc that takes the process down
@@ -3749,17 +3788,32 @@ func (g *git) ConfigureMaintenance(ctx context.Context) error {
 // overdue at every start and run again immediately, which is the back-to-back
 // gc this schedule exists to prevent.
 func (g *git) GarbageCollect(ctx context.Context) error {
+	if err := g.lockMaintenance(ctx); err != nil {
+		return err
+	}
+	defer g.maintenanceMu.Unlock()
 	if err := g.stampGarbageCollect(ctx); err != nil {
 		return errors.Wrap(ctx, err, "record gc start time")
 	}
+	args := g.gcArgs()
+	slog.InfoContext(ctx, "git-rest: git gc starting", "args", strings.Join(args, " "))
 	start := g.currentDateTimeGetter.Now()
-	err := g.runCmd(ctx, g.repoPath, "gc")
+	err := g.runCmd(ctx, g.repoPath, args...)
 	g.metrics.ObserveGitOperation("gc", time.Since(time.Time(start)).Seconds())
 	if err != nil {
 		g.metrics.IncGitOperationError("gc")
 		return errors.Wrap(ctx, err, "git gc")
 	}
 	return nil
+}
+
+// gcArgs returns the arguments for the gc command: `git gc --no-prune` while
+// the repack loop is enabled (RepackInterval > 0), plain `git gc` otherwise.
+func (g *git) gcArgs() []string {
+	if g.repackInterval > 0 {
+		return []string{"gc", "--no-prune"}
+	}
+	return []string{"gc"}
 }
 
 // gcMarkerName is the file inside .git whose modification time records when
@@ -3837,14 +3891,20 @@ func pruneExpireArg(expire libtime.Duration) string {
 // Repack runs one `git repack -d` and then one `git prune` for unreachable
 // loose objects older than the configured prune expiry.
 //
-// It deliberately does not hold g.mu: a repack runs while file reads and writes
-// continue. Without -a/-A it packs only the loose objects into a new pack and
-// removes the loose copies of the packed objects, leaving existing packs
-// untouched.
+// It is serialized with GarbageCollect on the maintenance mutex: one waits for
+// the other, honouring ctx, and Repack holds the lock across both git repack -d
+// and git prune. It deliberately does not take g.mu: file reads and writes
+// continue while it runs. Without -a/-A it packs only the loose objects into a
+// new pack and removes the loose copies of the packed objects, leaving existing
+// packs untouched.
 //
 // The marker is stamped before the repack starts, so the schedule is anchored
 // on the last attempt and not the last success.
 func (g *git) Repack(ctx context.Context) error {
+	if err := g.lockMaintenance(ctx); err != nil {
+		return err
+	}
+	defer g.maintenanceMu.Unlock()
 	if err := g.stampRepack(ctx); err != nil {
 		return errors.Wrap(ctx, err, "record repack start time")
 	}

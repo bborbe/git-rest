@@ -12,6 +12,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: collapse a duplicated top-level frontmatter key left by a clean or resolved merge to the newer merge parent's value, removing the older occurrence, and quarantine the file instead when the duplicate cannot be collapsed — both merge paths share the check, so a merged task file always unmarshals
 - fix: resolve a frontmatter conflict region whose one side only adds keys the merge base lacks while the other side is empty, keeping the added keys instead of quarantining the file; a one-sided deletion still declines and `lock_*` handling is unchanged
+- fix: serialize `GarbageCollect` and `Repack` on a dedicated maintenance mutex so they never run concurrently on the same repository — a waiter honours its context and returns the ctx error without stamping its marker or running git, `Repack` holds the lock across both `git repack -d` and `git prune`, and neither takes the operation mutex so file reads and writes continue
+- feat: run `git gc --no-prune` when `--repack-interval` is enabled so the gc does not repeat the repack loop's prune and the loop waits less for it; plain `git gc` stays unchanged when the loop is disabled, the gc logs its rendered arguments, and the repack interval is passed through to the git client
+- test: add a shallow-repository integration test proving `GarbageCollect` and repeated `Repack` calls complete with no error and no overlapping work intervals while the repack loop runs, and that the repository stays valid (`git count-objects -v`)
+- fix: serialize the daily `git gc` and the repack loop on a dedicated maintenance mutex and run `git gc --no-prune` while the repack loop is enabled, so on a shallow repository a concurrent rewrite of `.git/shallow` no longer kills the gc with `fatal: shallow file has changed since we read it`
 
 ## v0.55.0
 

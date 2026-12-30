@@ -147,6 +147,15 @@ func LastKnownRemoteHeadForTest(ctx context.Context, g Git) (string, error) {
 // Test builds only.
 var PruneExpireArgForTest = pruneExpireArg
 
+// GCArgsForTest exposes gcArgs to the external test package. Test builds only.
+func GCArgsForTest(g Git) []string {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("GCArgsForTest: Git is not a *git")
+	}
+	return impl.gcArgs()
+}
+
 // ClaimPushTimeoutForTest returns the effective claim-push timeout budget a Git
 // was constructed with, including the default when no option was passed. Test
 // builds only.
@@ -344,6 +353,19 @@ func HoldRepoLockForTest(g Git) func() {
 		panic("HoldRepoLockForTest: lock repository: " + err.Error())
 	}
 	return impl.mu.Unlock
+}
+
+// HoldMaintenanceLockForTest acquires the maintenance mutex and returns a
+// function that releases it. Test builds only.
+func HoldMaintenanceLockForTest(g Git) func() {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("HoldMaintenanceLockForTest: Git is not a *git")
+	}
+	if err := impl.maintenanceMu.Lock(context.Background()); err != nil {
+		panic("HoldMaintenanceLockForTest: lock maintenance: " + err.Error())
+	}
+	return impl.maintenanceMu.Unlock
 }
 
 // RepoMutexWaitersForTest returns the current number of queued ordinary and
