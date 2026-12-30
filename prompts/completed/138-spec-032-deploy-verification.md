@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [032-gc-repack-serialize-shallow]
+summary: Added the rung-2 deploy verification recipe for the shallow-vault daily gc on the openclaw vault to docs/verifying-specs.md with deploy steps, fail-loud deploy gate, evidence assertions, rung-3 note, and no-fabricated-evidence statement.
+execution_id: cc971787-263f-5275-892b-65d06dfca4bd-exec-138-spec-032-deploy-verification
+dark-factory-version: dev
 created: "2026-12-30T14:40:00Z"
 queued: "2026-12-30T14:50:02Z"
+started: "2026-12-30T15:40:26Z"
+completed: "2026-12-30T15:57:11Z"
 branch: dark-factory/gc-repack-serialize-shallow
 task: cc971787-263f-5275-892b-65d06dfca4bd
 ---
