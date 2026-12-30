@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved: "2026-12-30T14:02:01Z"
+branch: dark-factory/gc-repack-serialize-shallow
 ---
 
 ## Summary
