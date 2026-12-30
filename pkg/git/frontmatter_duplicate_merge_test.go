@@ -305,3 +305,62 @@ func TestEmptySideAddedKeysRegionResolves(t *testing.T) {
 		t.Fatalf("want resolved merge with no quarantine, got %q", subject)
 	}
 }
+
+// TestCleanMergeUncollapsibleDuplicateQuarantines proves the quarantine
+// fallback: when the newer side itself carries the duplicated key twice the
+// duplicate cannot be collapsed, so the merged content is quarantined, the
+// canonical copy is restored from the local side, and the remote side's lock
+// fields are preserved on the canonical copy.
+func TestCleanMergeUncollapsibleDuplicateQuarantines(t *testing.T) {
+	const taskRel = "tasks/Uncollapsible duplicate.md"
+	base := "---\ntitle: Uncollapsible duplicate\n" +
+		"queued_at: \"2026-12-29T17:00:00Z\"\nlast_result_status: done\n" +
+		"---\n# Uncollapsible duplicate\n"
+	ours := "---\ntitle: Uncollapsible duplicate\n" +
+		"current_job: \"ours-job\"\n" +
+		"queued_at: \"2026-12-29T17:00:00Z\"\nlast_result_status: done\n" +
+		"---\n# Uncollapsible duplicate\n"
+	theirs := "---\ntitle: Uncollapsible duplicate\n" +
+		"queued_at: \"2026-12-29T17:00:00Z\"\nlast_result_status: done\n" +
+		"current_job: \"theirs-a\"\ncurrent_job: \"theirs-b\"\n" +
+		"lock_cluster: \"nukedev\"\nlock_job: \"job-1\"\n" +
+		"lock_id: \"lock-1\"\nlock_valid_until: \"2026-12-29T18:40:46Z\"\n" +
+		"lock_keys: [\"task/abc\"]\n---\n# Uncollapsible duplicate\n"
+
+	bare, work := lockReleaseRaceFixture(
+		t, base, ours, theirs, taskRel,
+		"2026-12-29T18:00:00Z", "2026-12-29T19:00:00Z",
+	)
+	if err := pullWithRealResolver(t, work); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	tree := mustGit(t, bare, "ls-tree", "-r", "--name-only", "refs/heads/main")
+	qpath := ""
+	for _, line := range strings.Split(tree, "\n") {
+		if strings.HasPrefix(line, "_conflicts/tasks/") {
+			qpath = line
+			break
+		}
+	}
+	if qpath == "" {
+		t.Fatalf("want a quarantine copy under _conflicts/, tree:\n%s", tree)
+	}
+	quarantined := mustGit(t, bare, "show", "refs/heads/main:"+qpath)
+	if count := strings.Count(quarantined, "\ncurrent_job:"); count != 3 {
+		t.Fatalf("want 3 current_job keys in quarantine copy, got %d:\n%s", count, quarantined)
+	}
+	canonical := mustGit(t, bare, "show", "refs/heads/main:"+taskRel)
+	parsed := frontmatterMap(t, canonical)
+	if parsed["current_job"] != "ours-job" {
+		t.Fatalf("canonical was not restored from the local side: %v\n%s",
+			parsed["current_job"], canonical)
+	}
+	if parsed["lock_id"] != "lock-1" {
+		t.Fatalf("remote lock fields were not preserved on the canonical: %v\n%s",
+			parsed["lock_id"], canonical)
+	}
+	parents := strings.Fields(mustGit(t, bare, "rev-list", "--parents", "-n", "1", "refs/heads/main"))
+	if len(parents) != 3 {
+		t.Fatalf("want a two-parent merge commit, got %d fields: %v", len(parents), parents)
+	}
+}

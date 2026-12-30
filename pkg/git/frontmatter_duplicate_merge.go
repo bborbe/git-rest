@@ -192,7 +192,9 @@ func (g *git) handleMergeDuplicateFrontmatterPath(
 			return true, false, nil
 		}
 	}
-	if !g.quarantineDuplicateFrontmatterPath(ctx, path, restoreRef, ts) {
+	if !g.quarantineDuplicateFrontmatterPath(
+		ctx, path, restoreRef, theirsRef, ts, contentCarriesLockField(string(raw)),
+	) {
 		return false, false, errors.Errorf(
 			ctx, "quarantine duplicate-key path %q failed", path,
 		)
@@ -262,8 +264,9 @@ func (g *git) tryCollapseMergedPath(
 // kept as they were.
 func (g *git) quarantineDuplicateFrontmatterPath(
 	ctx context.Context,
-	path, restoreRef string,
+	path, restoreRef, theirsRef string,
 	ts int64,
+	lockConflict bool,
 ) bool {
 	raw, readErr := os.ReadFile(
 		filepath.Join(g.repoPath, path),
@@ -284,7 +287,7 @@ func (g *git) quarantineDuplicateFrontmatterPath(
 	if !g.stageDuplicateQuarantineCopy(ctx, path, destRel, raw) {
 		return false
 	}
-	if !g.restoreDuplicateQuarantineCanonical(ctx, path, restoreRef) {
+	if !g.restoreDuplicateQuarantineCanonical(ctx, path, restoreRef, theirsRef, lockConflict) {
 		return false
 	}
 	g.metrics.IncQuarantinedFiles()
@@ -329,18 +332,49 @@ func (g *git) stageDuplicateQuarantineCopy(
 }
 
 // restoreDuplicateQuarantineCanonical restores path from restoreRef and stages
-// it when that ref carries the path.
+// it when that ref carries the path. With the lock path enabled, the remote
+// (theirsRef) side's lock_* fields are carried into the restored canonical
+// verbatim, mirroring quarantineOne's remote-lock preservation.
 func (g *git) restoreDuplicateQuarantineCanonical(
 	ctx context.Context,
-	path, restoreRef string,
+	path, restoreRef, theirsRef string,
+	lockConflict bool,
 ) bool {
 	ours, showErr := g.showFileAt(ctx, restoreRef, path)
 	if showErr != nil {
-		return true
+		if errors.Is(showErr, ErrNotFound) {
+			return true
+		}
+		g.recordDuplicateQuarantineFailure(
+			ctx, "read restore ref for duplicate-key quarantine failed", path, showErr,
+		)
+		return false
+	}
+	restored := string(ours)
+	if g.lockEnabled {
+		remote, present, remoteErr := g.remoteSideContent(ctx, theirsRef, path)
+		updated, applyErr := applyRemoteLockFieldsFromRead(
+			ctx, restored, remote, present, remoteErr, lockConflict,
+		)
+		if applyErr != nil {
+			g.recordDuplicateQuarantineFailure(
+				ctx, "preserve remote lock fields after duplicate-key quarantine failed", path,
+				applyErr,
+			)
+			return false
+		}
+		restored = updated
+	}
+	restoredAbs := filepath.Join(g.repoPath, path)
+	if mkErr := os.MkdirAll(filepath.Dir(restoredAbs), 0o750); mkErr != nil {
+		g.recordDuplicateQuarantineFailure(
+			ctx, "mkdir restore dir after duplicate-key quarantine failed", path, mkErr,
+		)
+		return false
 	}
 	if wErr := os.WriteFile(
-		filepath.Join(g.repoPath, path), ours, 0o600,
-	); wErr != nil {
+		restoredAbs, []byte(restored), 0o600,
+	); wErr != nil { // #nosec G703 -- path validated by unsafeConflictPath
 		g.recordDuplicateQuarantineFailure(
 			ctx, "restore canonical after duplicate-key quarantine failed", path, wErr,
 		)
@@ -353,6 +387,22 @@ func (g *git) restoreDuplicateQuarantineCanonical(
 		return false
 	}
 	return true
+}
+
+// remoteSideContent reads path at theirsRef. present is false when that ref
+// does not carry the path.
+func (g *git) remoteSideContent(
+	ctx context.Context,
+	theirsRef, path string,
+) (content string, present bool, err error) {
+	raw, showErr := g.showFileAt(ctx, theirsRef, path)
+	if showErr != nil {
+		if errors.Is(showErr, ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, showErr
+	}
+	return string(raw), true, nil
 }
 
 // recordDuplicateQuarantineFailure increments the quarantine IO failure
