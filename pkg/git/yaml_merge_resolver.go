@@ -765,17 +765,17 @@ func planConflictPartitions(lines []string) (frontmatter, body []conflictRegion,
 }
 
 // parseScalarSide parses both sides of one region and enforces the shape
-// guards: at least one key per side and no duplicate key within a side. The
-// key sets may be disjoint here — whether a one-sided key is an addition or a
-// deletion is decided against the merge base in resolveScalarRegion, which is
-// the only place that may consult the base.
+// guards: no duplicate key within a side, and not both sides empty. A side may
+// be empty — a region whose one side only adds keys relative to the merge base
+// keeps those keys, while a one-sided deletion still declines in
+// resolveScalarRegion, which is the only place that may consult the base.
 //
 // With lockOwned set, lock_* keys are left out of both sides: the remote side
 // owns them (applyRemoteLockFields rewrites the merged lock fields to the
 // remote's copy verbatim, or removes them when the remote carries none). A
-// region that carried a lock key may then have an empty side — a remote lock
-// release removes the whole block, leaving only the other side's keys — while
-// a region without a lock key keeps the one-key-per-side shape guard.
+// region that carried a lock key may then have both sides empty — a remote
+// lock release removes the whole block — which is allowed only when a lock key
+// was present.
 func parseScalarSide(
 	oursLines, theirsLines []string, lockOwned bool,
 ) ([]scalarKeyEntry, []scalarKeyEntry, bool) {
@@ -792,7 +792,7 @@ func parseScalarSide(
 		ours, hadLock = withoutLockEntries(ours, hadLock)
 		theirs, hadLock = withoutLockEntries(theirs, hadLock)
 	}
-	if !hadLock && (len(ours) == 0 || len(theirs) == 0) {
+	if !hadLock && len(ours) == 0 && len(theirs) == 0 {
 		return nil, nil, false
 	}
 	return ours, theirs, true

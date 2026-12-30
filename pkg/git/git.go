@@ -778,6 +778,9 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 		)
 		return errors.Wrapf(ctx, mergeErr, "merge %s failed", upstream)
 	}
+	if dupErr := g.fixCleanMergeDuplicateFrontmatter(ctx); dupErr != nil {
+		return errors.Wrap(ctx, dupErr, "duplicate frontmatter key check after retry merge")
+	}
 	return nil
 }
 
@@ -2039,7 +2042,12 @@ func (g *git) pullMergeAndPush(ctx context.Context, upstream string) error {
 		return errors.Wrap(ctx, rescueErr, "merge after dirty-tree rescue failed")
 	}
 	if mergeErr == nil {
-		// Clean merge: git auto-produced a merge commit.
+		// Clean merge: git auto-produced a merge commit. Collapse any duplicated
+		// top-level frontmatter key the clean merge produced before pushing.
+		if dupErr := g.fixCleanMergeDuplicateFrontmatter(ctx); dupErr != nil {
+			g.metrics.IncGitOperationError("merge")
+			return errors.Wrap(ctx, dupErr, "duplicate frontmatter key check after clean merge")
+		}
 		g.metrics.IncMergeOutcome("clean")
 		slog.InfoContext(ctx, "git-rest: merged diverged history", "upstream", upstream)
 		if pushErr := g.pushWithRetry(ctx, upstream); pushErr != nil {
@@ -2458,6 +2466,15 @@ func (g *git) resolveConflictPaths(
 
 	ts := g.currentDateTimeGetter.Now().Unix()
 	resolved, quarantined := g.resolveEachPath(ctx, conflictPaths, kinds, ts)
+	if dupErr := g.collapseMergeDuplicateFrontmatterBeforeCommit(
+		ctx, ts, &resolved, &quarantined,
+	); dupErr != nil {
+		_, _ = g.runCmdRaw(ctx, g.repoPath, "merge", "--abort")
+		g.metrics.IncMergeOutcome("aborted")
+		return errors.Wrap(
+			ctx, dupErr, "duplicate frontmatter key check before merge commit",
+		)
+	}
 
 	// Pathological case: every conflicted path failed BOTH resolve and quarantine.
 	if len(resolved) == 0 && len(quarantined) == 0 {

@@ -8,6 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: collapse a duplicated top-level frontmatter key left by a clean or resolved merge to the newer merge parent's value, removing the older occurrence, and quarantine the file instead when the duplicate cannot be collapsed — both merge paths share the check, so a merged task file always unmarshals
+- fix: resolve a frontmatter conflict region whose one side only adds keys the merge base lacks while the other side is empty, keeping the added keys instead of quarantining the file; a one-sided deletion still declines and `lock_*` handling is unchanged
+
 ## v0.56.0
 
 - fix: serialize `GarbageCollect` and `Repack` on a dedicated maintenance mutex so they never run concurrently on the same repository — a waiter honours its context and returns the ctx error without stamping its marker or running git, `Repack` holds the lock across both `git repack -d` and `git prune`, and neither takes the operation mutex so file reads and writes continue
