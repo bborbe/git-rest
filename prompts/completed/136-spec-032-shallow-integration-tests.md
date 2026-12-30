@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [032-gc-repack-serialize-shallow]
+summary: Added pkg/git/shallow_maintenance_test.go with a shallow-repository integration test running GarbageCollect concurrently with repeated Repack calls (asserting no errors, no overlapping work intervals, and an intact repository), plus an argument-rendering spec, and updated CHANGELOG.md
+execution_id: cc971787-263f-5275-892b-65d06dfca4bd-exec-136-spec-032-shallow-integration-tests
+dark-factory-version: dev
 created: "2026-12-30T14:30:00Z"
 queued: "2026-12-30T14:41:58Z"
+started: "2026-12-30T15:12:46Z"
+completed: "2026-12-30T15:28:02Z"
 branch: dark-factory/gc-repack-serialize-shallow
 task: cc971787-263f-5275-892b-65d06dfca4bd
 ---

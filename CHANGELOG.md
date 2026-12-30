@@ -12,6 +12,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: serialize `GarbageCollect` and `Repack` on a dedicated maintenance mutex so they never run concurrently on the same repository — a waiter honours its context and returns the ctx error without stamping its marker or running git, `Repack` holds the lock across both `git repack -d` and `git prune`, and neither takes the operation mutex so file reads and writes continue
 - feat: run `git gc --no-prune` when `--repack-interval` is enabled so the gc does not repeat the repack loop's prune and the loop waits less for it; plain `git gc` stays unchanged when the loop is disabled, the gc logs its rendered arguments, and the repack interval is passed through to the git client
+- test: add a shallow-repository integration test proving `GarbageCollect` and repeated `Repack` calls complete with no error and no overlapping work intervals while the repack loop runs, and that the repository stays valid (`git count-objects -v`)
 
 ## v0.55.0
 
