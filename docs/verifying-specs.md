@@ -428,6 +428,67 @@ The StatefulSet renders `image: '{{"IMAGE_PREFIX" | env}}/git-rest:{{"BRANCH" | 
 
 Rung 3 (prod promotion and verifying the prod symptom) is a separate task for this spec and is deliberately not covered here.
 
+### Rung 2 recipe: daily gc on a shallow vault with the repack loop enabled (openclaw)
+
+This is the rung-2 verification of spec 032. The `vault-obsidian-openclaw` vault on nuke dev is a **shallow** repository (`.git/shallow` present since the 2026-12-22 history compaction) running with the repack loop enabled (`repackInterval: 30m` in the chart values; the chart is unchanged). The recipe proves the next daily `git gc` completes instead of dying with `fatal: shallow file has changed since we read it`. The fix serializes `GarbageCollect` and `Repack` on a maintenance mutex and runs `git gc --no-prune` while the repack loop is enabled, so the two never overlap and the gc's prune phase is dropped.
+
+Deploy steps:
+
+```bash
+# 1. Publish the image through the repo's release flow, then build and publish
+#    the released tag from the git-rest repo checkout.
+VERSION=<released tag> make buca     # or: make build BUILD_TARGET=sun REF=<tag> VERSION=<tag>
+
+# 2. Bump VERSION in the bborbe/nuke repo's git-rest/Makefile to the released
+#    tag. The chart is unchanged — the existing repackInterval: 30m applies.
+
+# 3. From the nuke dev deploy worktree (fast-forwarded to origin/master), in
+#    its git-rest component dir, mirror and apply to dev, then restart the
+#    openclaw StatefulSet.
+BRANCH=dev make mirror
+BRANCH=dev make apply
+kubectlnukedev -n dev rollout restart statefulset/vault-obsidian-openclaw
+kubectlnukedev -n dev rollout status statefulset/vault-obsidian-openclaw --timeout=120s
+```
+
+**Fail-loud deploy gate.** Run this before waiting for the gc. A mismatch aborts:
+
+```bash
+# deploy_check: the image the pod is running must equal the StatefulSet's
+# image and the pod must be Ready; a mismatch aborts.
+spec=$(kubectlnukedev -n dev get statefulset/vault-obsidian-openclaw -o jsonpath='{.spec.template.spec.containers[0].image}')
+pod=$(kubectlnukedev -n dev get pod vault-obsidian-openclaw-0 -o jsonpath='{.spec.containers[0].image}')
+ready=$(kubectlnukedev -n dev get pod vault-obsidian-openclaw-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+[ "$spec" = "$pod" ] || { echo "spec $spec != pod $pod"; exit 1; }
+[ "$ready" = "True" ] || { echo "pod not Ready"; exit 1; }
+echo "${spec##*:}"
+
+# deploy_target: the newest release tag on origin/master (run in the git-rest repo checkout)
+$(git fetch -q --tags origin && git describe --tags --abbrev=0 origin/master)
+```
+
+The `deploy_check` output must equal `deploy_target`. A mismatch means the pod is not running the released tag and the run is not evidence.
+
+Wait for the next daily gc (within 26 h — the gc interval is `24h`), then assert:
+
+- **Completed gc:** `kubectlnukedev -n dev logs vault-obsidian-openclaw-0 --since=26h | grep -c 'scheduled gc finished'` returns `>= 1`.
+- **No failed gc after it:**
+
+  ```bash
+  LOGS=$(kubectlnukedev -n dev logs vault-obsidian-openclaw-0 --since=26h)
+  LAST_FINISHED=$(echo "$LOGS" | grep -n 'scheduled gc finished' | tail -1 | cut -d: -f1)
+  echo "$LOGS" | grep -n 'scheduled gc failed' | cut -d: -f1 | awk -v last="$LAST_FINISHED" '$1 > last {bad=1} END {exit bad}'
+  ```
+
+  The command exits 0 when no `scheduled gc failed` line follows the last `scheduled gc finished` line. A `scheduled gc failed` containing `shallow file has changed` is the regression this recipe exists to catch.
+
+- **The gc ran with `--no-prune`:** `kubectlnukedev -n dev logs vault-obsidian-openclaw-0 --since=26h | grep 'git-rest: git gc starting' | tail -1` shows `args="gc --no-prune"`.
+- **The gc counter:** `git_rest_git_operation_duration_seconds_count{app="vault-obsidian-openclaw",operation="gc"}` is `>= 1`. The `app` label is attached by the Prometheus scrape configuration, not by git-rest, so the labelled series is read from Prometheus; on the pod itself read `kubectlnukedev -n dev exec vault-obsidian-openclaw-0 -- wget -qO- http://localhost:9090/metrics | grep 'git_rest_git_operation_duration_seconds_count.*operation="gc"'` (busybox `wget` is the HTTP client in the pod; there is no `curl`).
+
+Rung 3 repeats the same apply with `BRANCH=master` for the prod stage, per `docs/verifying-specs.md` § Rung 3.
+
+A run against a pod whose deploy gate fails is not evidence, and the recipe must be re-run after the correct release is deployed. This recipe is operator-side: it is run on the host with `kubectlnukedev` and cluster credentials, not inside the dark-factory container.
+
 ### Rung 2/3 recipe: body-conflict auto-resolution (personal vault)
 
 This is the probe for the body-only conflict rule (spec 024). Rung 2 runs it on dev, rung 3 on prod, and the probe is identical apart from the kubectl wrapper and namespace. It requires the release carrying the body rule to be deployed: on dev, bump `VERSION` in `$HOME/code/nuke/git-rest/Makefile` and run `BRANCH=dev make apply`; on prod, the same with `BRANCH=master make apply` after promotion. The deploy gate below must be run from a tree whose HEAD contains the released tag carrying the fix — the main checkout after `git fetch --tags`, or the fix worktree after merging the released master into it. `git describe --tags --abbrev=0` resolves only tags reachable from HEAD, so a fix branch forked before the release prints the previous tag and the gate aborts against a correct deploy. Confirm the tag contains the fix commit with `git tag --contains <fix-commit>` before running.

@@ -662,6 +662,7 @@ func (a *application) createGitClient(ctx context.Context) (git.Git, error) {
 		git.WithLockFetchTimeout(a.LockFetchTimeout),
 		git.WithCluster(a.Cluster),
 		git.WithPruneExpire(a.PruneExpire),
+		git.WithRepackInterval(a.RepackInterval),
 	)
 	if err := gitClient.ConfigureClaimMirror(ctx); err != nil {
 		slog.WarnContext(
