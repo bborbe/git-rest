@@ -127,6 +127,13 @@ func (g *git) collapseDuplicateFrontmatterPaths(
 	restoreRef string,
 ) (fixed []string, quarantined []string, err error) {
 	for _, path := range paths {
+		select {
+		case <-ctx.Done():
+			return fixed, quarantined, errors.Wrap(
+				ctx, ctx.Err(), "duplicate-key check cancelled",
+			)
+		default:
+		}
 		if !g.mergeDuplicateCheckPath(path) {
 			continue
 		}
