@@ -346,6 +346,19 @@ func HoldRepoLockForTest(g Git) func() {
 	return impl.mu.Unlock
 }
 
+// HoldMaintenanceLockForTest acquires the maintenance mutex and returns a
+// function that releases it. Test builds only.
+func HoldMaintenanceLockForTest(g Git) func() {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("HoldMaintenanceLockForTest: Git is not a *git")
+	}
+	if err := impl.maintenanceMu.Lock(context.Background()); err != nil {
+		panic("HoldMaintenanceLockForTest: lock maintenance: " + err.Error())
+	}
+	return impl.maintenanceMu.Unlock
+}
+
 // RepoMutexWaitersForTest returns the current number of queued ordinary and
 // priority repository-mutex waiters. Test builds only.
 func RepoMutexWaitersForTest(g Git) (ordinary, priority int) {

@@ -1,7 +1,10 @@
 ---
-status: approved
+status: prompted
 approved: "2026-12-30T14:02:01Z"
+generating: "2026-12-30T14:06:05Z"
+prompted: "2026-12-30T14:24:26Z"
 branch: dark-factory/gc-repack-serialize-shallow
+task: cc971787-263f-5275-892b-65d06dfca4bd
 ---
 
 ## Summary
