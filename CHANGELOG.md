@@ -8,6 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: collapse a duplicated top-level frontmatter key left by a clean or resolved merge to the newer merge parent's value, removing the older occurrence, and quarantine the file instead when the duplicate cannot be collapsed — both merge paths share the check, so a merged task file always unmarshals
+- fix: resolve a frontmatter conflict region whose one side only adds keys the merge base lacks while the other side is empty, keeping the added keys instead of quarantining the file; a one-sided deletion still declines and `lock_*` handling is unchanged
+
 ## v0.55.0
 
 - feat: set `GIT_TRACE2_PERF=1` for the `git push` subprocess so git's trace2 perf regions (`transport_push`, `get_refs_list`, `push_refs`, the `pack-objects` child, `enumerate-objects`) are written to the push output and logged with `offset_ms` by `git-rest: push output` — shows where a slow push spends its time between the ref advertisement and the ref-update reply
