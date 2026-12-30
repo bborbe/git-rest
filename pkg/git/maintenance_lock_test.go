@@ -119,45 +119,48 @@ type workSection struct {
 	end   time.Time
 }
 
-// workSections partitions the event log into locked work sections. Each
-// section starts at a clock event and ends at the first observe event whose
-// operation is not "repack": Repack's own observe("repack") is followed by the
-// prune's clock event while the maintenance lock is still held, so it does not
-// end the section. A section that ends with observe("gc") is a gc section; a
-// section that ends with observe("prune") or observe("repack") is a repack
-// section. If the lock is missing, events from two operations interleave and
-// their timestamp spans overlap.
-func workSections(events []maintenanceEvent) []workSection {
+// workSections parses the ordered event log into locked work units and fails
+// on any interleaving. GarbageCollect stamps its marker (one clock event), then
+// reads its start stamp (a second clock event), then observes "gc": a gc unit
+// is exactly [clock, clock, observe(gc)]. Repack stamps its marker (clock),
+// reads its start stamp (clock), observes "repack", then prune reads its start
+// stamp (clock) and observes "prune": a repack unit is exactly [clock, clock,
+// observe(repack), clock, observe(prune)]. The clock events are all read after
+// taking the maintenance lock, so a serialized run yields a clean concatenation
+// of these units; with the lock missing the two operations' events interleave
+// and the parse fails.
+func workSections(events []maintenanceEvent) ([]workSection, error) {
 	var sections []workSection
-	var cur *workSection
-	var lastObserve string
-	for _, e := range events {
-		if cur == nil {
-			cur = &workSection{start: e.at}
+	i := 0
+	for i < len(events) {
+		if i+2 < len(events) &&
+			events[i].kind == "clock" && events[i+1].kind == "clock" &&
+			events[i+2].kind == "observe" && events[i+2].op == "gc" {
+			sections = append(
+				sections,
+				workSection{op: "gc", start: events[i].at, end: events[i+2].at},
+			)
+			i += 3
+			continue
 		}
-		cur.end = e.at
-		if e.kind == "observe" {
-			lastObserve = e.op
-			if e.op != "repack" {
-				cur.op = sectionOp(e.op)
-				sections = append(sections, *cur)
-				cur = nil
-				lastObserve = ""
-			}
+		if i+4 < len(events) &&
+			events[i].kind == "clock" && events[i+1].kind == "clock" &&
+			events[i+2].kind == "observe" && events[i+2].op == "repack" &&
+			events[i+3].kind == "clock" &&
+			events[i+4].kind == "observe" && events[i+4].op == "prune" {
+			sections = append(
+				sections,
+				workSection{op: "repack", start: events[i].at, end: events[i+4].at},
+			)
+			i += 5
+			continue
 		}
+		return nil, fmt.Errorf(
+			"event %d: interleaved work unit: next events %v",
+			i, events[i:min(i+5, len(events))],
+		)
 	}
-	if cur != nil {
-		cur.op = sectionOp(lastObserve)
-		sections = append(sections, *cur)
-	}
-	return sections
-}
-
-func sectionOp(observeOp string) string {
-	if observeOp == "gc" {
-		return "gc"
-	}
-	return "repack"
+	return sections, nil
 }
 
 func intervalsOverlap(aStart, aEnd, bStart, bEnd time.Time) bool {
@@ -227,26 +230,22 @@ var _ = Describe("GarbageCollect maintenance lock", func() {
 			Expect(call.err).NotTo(HaveOccurred())
 		}
 
-		sections := workSections(log.snapshot())
-		var gcSections, repackSections []workSection
+		sections, parseErr := workSections(log.snapshot())
+		msg := describeIntervals(calls, sections)
+		Expect(parseErr).NotTo(HaveOccurred(),
+			"the gc and repack work units interleaved\n%s", msg)
+
+		var gcCount, repackCount int
 		for _, s := range sections {
 			switch s.op {
 			case "gc":
-				gcSections = append(gcSections, s)
+				gcCount++
 			case "repack":
-				repackSections = append(repackSections, s)
+				repackCount++
 			}
 		}
-		Expect(gcSections).NotTo(BeEmpty())
-		Expect(repackSections).NotTo(BeEmpty())
-
-		msg := describeIntervals(calls, sections)
-		for _, gc := range gcSections {
-			for _, rp := range repackSections {
-				overlap := intervalsOverlap(gc.start, gc.end, rp.start, rp.end)
-				Expect(overlap).To(BeFalse(), msg)
-			}
-		}
+		Expect(gcCount).To(Equal(1), msg)
+		Expect(repackCount).To(Equal(1), msg)
 	})
 
 	It(

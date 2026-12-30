@@ -125,7 +125,7 @@ var _ = Describe("GarbageCollect and Repack on a shallow repository", func() {
 			<-gcDone
 
 			calls := g.snapshotCalls()
-			sections := workSections(log.snapshot())
+			sections, parseErr := workSections(log.snapshot())
 			diag := describeIntervals(calls, sections)
 
 			Expect(gcErr).NotTo(HaveOccurred(),
@@ -138,25 +138,20 @@ var _ = Describe("GarbageCollect and Repack on a shallow repository", func() {
 				Expect(call.err).NotTo(HaveOccurred(),
 					"recorded %s call failed: %v\n%s", call.op, call.err, diag)
 			}
+			Expect(parseErr).NotTo(HaveOccurred(),
+				"the gc and repack work units interleaved\n%s", diag)
 
-			var gcSections, repackSections []workSection
+			var gcCount, repackCount int
 			for _, s := range sections {
 				switch s.op {
 				case "gc":
-					gcSections = append(gcSections, s)
+					gcCount++
 				case "repack":
-					repackSections = append(repackSections, s)
+					repackCount++
 				}
 			}
-			Expect(gcSections).NotTo(BeEmpty(), diag)
-			Expect(repackSections).NotTo(BeEmpty(), diag)
-
-			for _, gc := range gcSections {
-				for _, rp := range repackSections {
-					overlap := intervalsOverlap(gc.start, gc.end, rp.start, rp.end)
-					Expect(overlap).To(BeFalse(), diag)
-				}
-			}
+			Expect(gcCount).To(Equal(1), diag)
+			Expect(repackCount).To(Equal(repackCalls), diag)
 
 			countCmd := exec.Command("git", "-C", work, "count-objects", "-v")
 			countOut, countErr := countCmd.CombinedOutput()
