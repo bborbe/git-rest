@@ -163,10 +163,6 @@ func workSections(events []maintenanceEvent) ([]workSection, error) {
 	return sections, nil
 }
 
-func intervalsOverlap(aStart, aEnd, bStart, bEnd time.Time) bool {
-	return aStart.Before(bEnd) && bStart.Before(aEnd)
-}
-
 var _ = Describe("GarbageCollect maintenance lock", func() {
 	var ctx context.Context
 	var repoDir string

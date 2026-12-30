@@ -436,19 +436,17 @@ Deploy steps:
 
 ```bash
 # 1. Publish the image through the repo's release flow, then build and publish
-#    the released tag.
-cd ~/code/git-rest
+#    the released tag from the git-rest repo checkout.
 VERSION=<released tag> make buca     # or: make build BUILD_TARGET=sun REF=<tag> VERSION=<tag>
 
-# 2. Bump VERSION in ~/code/nuke/git-rest/Makefile to the released tag. The
-#    chart is unchanged — the existing repackInterval: 30m applies.
-cd ~/code/nuke/git-rest
+# 2. Bump VERSION in the bborbe/nuke repo's git-rest/Makefile to the released
+#    tag. The chart is unchanged — the existing repackInterval: 30m applies.
 
-# 3. Fast-forward ~/code/nuke-dev, mirror and apply to dev, then restart the
+# 3. From the nuke dev deploy worktree (fast-forwarded to origin/master), in
+#    its git-rest component dir, mirror and apply to dev, then restart the
 #    openclaw StatefulSet.
-cd ~/code/nuke-dev && git pull --ff-only
 BRANCH=dev make mirror
-cd ~/code/nuke-dev/git-rest && BRANCH=dev make apply
+BRANCH=dev make apply
 kubectlnukedev -n dev rollout restart statefulset/vault-obsidian-openclaw
 kubectlnukedev -n dev rollout status statefulset/vault-obsidian-openclaw --timeout=120s
 ```
@@ -465,8 +463,8 @@ ready=$(kubectlnukedev -n dev get pod vault-obsidian-openclaw-0 -o jsonpath='{.s
 [ "$ready" = "True" ] || { echo "pod not Ready"; exit 1; }
 echo "${spec##*:}"
 
-# deploy_target: the newest release tag on origin/master
-$(git -C ~/code/git-rest fetch -q --tags origin && git -C ~/code/git-rest describe --tags --abbrev=0 origin/master)
+# deploy_target: the newest release tag on origin/master (run in the git-rest repo checkout)
+$(git fetch -q --tags origin && git describe --tags --abbrev=0 origin/master)
 ```
 
 The `deploy_check` output must equal `deploy_target`. A mismatch means the pod is not running the released tag and the run is not evidence.
