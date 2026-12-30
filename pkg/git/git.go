@@ -257,6 +257,13 @@ type GitOptions struct {
 	// the `git prune` step after each repack. Zero or negative uses the default
 	// pruneExpire (15m).
 	PruneExpire libtime.Duration
+	// RepackInterval is the configured --repack-interval. When it is greater
+	// than zero the incremental repack loop is enabled, so GarbageCollect runs
+	// `git gc --no-prune`: the loop's own `git prune` supersedes the gc's
+	// two-week prune and dropping the gc's prune phase halves the time the
+	// repack loop waits for the gc. Zero or negative leaves `git gc` as it is
+	// today, with its prune.
+	RepackInterval libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff. Test-only; nil uses
 	// pushBackoff.
 	lockBackoff func(attempt int) time.Duration
@@ -328,6 +335,15 @@ func WithPruneExpire(expire libtime.Duration) GitOption {
 	}
 }
 
+// WithRepackInterval sets the configured repack interval. A positive interval
+// means the incremental repack loop is enabled, so GarbageCollect runs
+// `git gc --no-prune`.
+func WithRepackInterval(interval libtime.Duration) GitOption {
+	return func(opts *GitOptions) {
+		opts.RepackInterval = interval
+	}
+}
+
 // New returns a Git implementation backed by the system git binary for the given repository path.
 func New(
 	repoPath string,
@@ -357,6 +373,7 @@ func New(
 		lockFetchTimeout:      gitOptions.LockFetchTimeout,
 		cluster:               gitOptions.Cluster,
 		pruneExpire:           gitOptions.PruneExpire,
+		repackInterval:        gitOptions.RepackInterval,
 		lockBackoff:           gitOptions.lockBackoff,
 		lockIndex:             newLockIndex(),
 	}
@@ -403,6 +420,7 @@ type git struct {
 	lockFetchTimeout      libtime.Duration
 	cluster               string
 	pruneExpire           libtime.Duration
+	repackInterval        libtime.Duration
 	// lockBackoff overrides the lock-path retry backoff; nil uses pushBackoff.
 	lockBackoff func(attempt int) time.Duration
 	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
@@ -3738,7 +3756,9 @@ func (g *git) ConfigureMaintenance(ctx context.Context) error {
 	return nil
 }
 
-// GarbageCollect runs one `git gc` and records its duration.
+// GarbageCollect runs one `git gc` and records its duration. It runs
+// `git gc --no-prune` while the repack loop is enabled (RepackInterval > 0) and
+// plain `git gc` otherwise.
 //
 // It is serialized with Repack on the maintenance mutex: one waits for the
 // other, honouring ctx. It deliberately does not take g.mu: a gc on a large
@@ -3758,14 +3778,25 @@ func (g *git) GarbageCollect(ctx context.Context) error {
 	if err := g.stampGarbageCollect(ctx); err != nil {
 		return errors.Wrap(ctx, err, "record gc start time")
 	}
+	args := g.gcArgs()
+	slog.InfoContext(ctx, "git-rest: git gc starting", "args", strings.Join(args, " "))
 	start := g.currentDateTimeGetter.Now()
-	err := g.runCmd(ctx, g.repoPath, "gc")
+	err := g.runCmd(ctx, g.repoPath, args...)
 	g.metrics.ObserveGitOperation("gc", time.Since(time.Time(start)).Seconds())
 	if err != nil {
 		g.metrics.IncGitOperationError("gc")
 		return errors.Wrap(ctx, err, "git gc")
 	}
 	return nil
+}
+
+// gcArgs returns the arguments for the gc command: `git gc --no-prune` while
+// the repack loop is enabled (RepackInterval > 0), plain `git gc` otherwise.
+func (g *git) gcArgs() []string {
+	if g.repackInterval > 0 {
+		return []string{"gc", "--no-prune"}
+	}
+	return []string{"gc"}
 }
 
 // gcMarkerName is the file inside .git whose modification time records when

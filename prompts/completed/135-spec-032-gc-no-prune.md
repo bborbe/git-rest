@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [032-gc-repack-serialize-shallow]
+summary: Added RepackInterval option, git gc --no-prune when the repack loop is enabled, logged gc args, wired the interval from main.go, added tests and CHANGELOG entry.
+execution_id: cc971787-263f-5275-892b-65d06dfca4bd-exec-135-spec-032-gc-no-prune
+dark-factory-version: dev
 created: "2026-12-30T14:25:00Z"
 queued: "2026-12-30T14:36:27Z"
+started: "2026-12-30T14:51:33Z"
+completed: "2026-12-30T15:12:45Z"
 branch: dark-factory/gc-repack-serialize-shallow
 task: cc971787-263f-5275-892b-65d06dfca4bd
 ---

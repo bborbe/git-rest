@@ -147,6 +147,15 @@ func LastKnownRemoteHeadForTest(ctx context.Context, g Git) (string, error) {
 // Test builds only.
 var PruneExpireArgForTest = pruneExpireArg
 
+// GCArgsForTest exposes gcArgs to the external test package. Test builds only.
+func GCArgsForTest(g Git) []string {
+	impl, ok := g.(*git)
+	if !ok {
+		panic("GCArgsForTest: Git is not a *git")
+	}
+	return impl.gcArgs()
+}
+
 // ClaimPushTimeoutForTest returns the effective claim-push timeout budget a Git
 // was constructed with, including the default when no option was passed. Test
 // builds only.
