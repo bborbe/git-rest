@@ -376,6 +376,7 @@ func New(
 		repackInterval:        gitOptions.RepackInterval,
 		lockBackoff:           gitOptions.lockBackoff,
 		lockIndex:             newLockIndex(),
+		staleLockCopies:       newStaleLockCopyCache(),
 	}
 	g.origin = &gitOrigin{g: g}
 	return g
@@ -426,6 +427,10 @@ type git struct {
 	// lockIndex is the per-folder in-memory live-lock index. Its own mutex
 	// guards the folder map; production callers hold g.mu.
 	lockIndex *lockIndex
+	// staleLockCopies keeps the pre-merge working-tree copy of the paths whose
+	// lock fields a pull merge or fast-forward changed, so a write read before
+	// the merge is accepted and carries the remote head's lock fields.
+	staleLockCopies *staleLockCopyCache
 	// remoteHeadMu guards lastRemoteHead, the served branch head recorded after
 	// every successful fetch of the served branch and every successful lock push.
 	remoteHeadMu   sync.Mutex
@@ -760,6 +765,7 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 		return errors.Wrap(ctx, err, "fetch before push retry")
 	}
 	g.recordFetchedServedHead(ctx, upstream)
+	oldHead := g.headCommitSHA(ctx)
 	mergeOut, mergeErr, rescueErr := g.mergeWithDirtyTreeRescue(ctx, upstream)
 	if rescueErr != nil {
 		return errors.Wrap(ctx, rescueErr, "merge after dirty-tree rescue failed")
@@ -781,6 +787,7 @@ func (g *git) retryPush(ctx context.Context, upstream string, nextAttempt int) e
 	if dupErr := g.fixCleanMergeDuplicateFrontmatter(ctx); dupErr != nil {
 		return errors.Wrap(ctx, dupErr, "duplicate frontmatter key check after retry merge")
 	}
+	g.recordLockOnlyAdvance(ctx, oldHead)
 	return nil
 }
 
@@ -1210,6 +1217,7 @@ func (g *git) applyWriteLockGuard(
 // branch, a conflicting local change or any git failure leaves the repository
 // as it was and the write continues on the current head.
 func (g *git) fastForwardToRemoteHead(ctx context.Context, head string) {
+	oldHead := g.headCommitSHA(ctx)
 	out, err := g.runCmdRaw(ctx, g.repoPath, "merge", "--ff-only", "--no-edit", head)
 	if err != nil {
 		slog.InfoContext(
@@ -1224,6 +1232,7 @@ func (g *git) fastForwardToRemoteHead(ctx context.Context, head string) {
 		)
 		return
 	}
+	g.recordLockOnlyAdvance(ctx, oldHead)
 	slog.InfoContext(ctx, "git-rest: lock-carry fast-forward", "head", head)
 }
 
@@ -2035,6 +2044,7 @@ func (g *git) pullRebaseAndPush(ctx context.Context, upstream string) error {
 // Content conflicts are delegated to g.resolver (result="resolved" on success, "aborted" on failure).
 // On resolver failure the merge is aborted so the repo is left in a clean state.
 func (g *git) pullMergeAndPush(ctx context.Context, upstream string) error {
+	oldHead := g.headCommitSHA(ctx)
 	out, mergeErr, rescueErr := g.mergeWithDirtyTreeRescue(ctx, upstream)
 	if rescueErr != nil {
 		g.metrics.IncGitOperationError("merge")
@@ -2048,6 +2058,7 @@ func (g *git) pullMergeAndPush(ctx context.Context, upstream string) error {
 			g.metrics.IncGitOperationError("merge")
 			return errors.Wrap(ctx, dupErr, "duplicate frontmatter key check after clean merge")
 		}
+		g.recordLockOnlyAdvance(ctx, oldHead)
 		g.metrics.IncMergeOutcome("clean")
 		slog.InfoContext(ctx, "git-rest: merged diverged history", "upstream", upstream)
 		if pushErr := g.pushWithRetry(ctx, upstream); pushErr != nil {
@@ -2603,6 +2614,7 @@ func (g *git) commitAndPushMerge(
 		g.metrics.IncGitOperationError("merge")
 		return errors.Wrap(ctx, commitErr, "commit resolved merge")
 	}
+	g.recordLockOnlyAdvance(ctx, g.firstParentSHA(ctx))
 	g.metrics.IncMergeOutcome("resolved")
 	// Count all conflicted paths the merge touched, including ones that failed both
 	// resolve and quarantine (which contributed to the all-fail abort when this
@@ -3482,9 +3494,11 @@ func (g *git) syncWithUpstream(ctx context.Context, upstream string) error {
 // clean tree, so the merge is still attempted and its own error surfaces.
 func (g *git) fastForwardOrRescue(ctx context.Context, upstream string) (bool, error) {
 	dirty := g.workingTreeDirty(ctx)
+	oldHead := g.headCommitSHA(ctx)
 
 	mergeErr := g.runCmd(ctx, g.repoPath, "merge", "--ff-only", upstream)
 	if mergeErr == nil {
+		g.recordLockOnlyAdvance(ctx, oldHead)
 		return false, nil
 	}
 	if !dirty {
@@ -3498,6 +3512,7 @@ func (g *git) fastForwardOrRescue(ctx context.Context, upstream string) (bool, e
 		g.metrics.IncGitOperationError("pull")
 		return false, err
 	}
+	g.recordLockOnlyAdvance(ctx, oldHead)
 	return true, nil
 }
 

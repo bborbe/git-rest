@@ -177,7 +177,14 @@ carries none), so a stale-copy write can never set, change or remove the live
 remote lock. When the remote head differs from the working copy only in lock
 fields, the served branch fast-forwards to the remote head before the write
 commits, so the write lands on top of the lock commit and pushes as a
-fast-forward. A copy whose lock fields cannot be determined (unreadable disk
+fast-forward. A write whose lock fields equal the working copy's copy from
+before a pull merge or fast-forward that changed nothing but the lock fields on
+that path is likewise accepted and rewritten to carry the remote head's `lock_*`
+fields verbatim (removed when the remote head carries none). The pre-merge copy
+is kept only for paths whose merge changed only lock fields, for at most 60
+seconds and 256 paths; a merge that changed any other field or the body records
+nothing, so a stale write can never overwrite newer content. A copy whose lock
+fields cannot be determined (unreadable disk
 file, unknown remote head, or a file that cannot be read at that head) never
 counts as a match, so the guard fails closed. A page whose frontmatter YAML
 does not parse is compared by its raw `lock_*` lines: a broken page without
