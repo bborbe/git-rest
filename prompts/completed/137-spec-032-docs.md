@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [032-gc-repack-serialize-shallow]
+summary: Documented the serialized gc/repack maintenance mutex, git gc --no-prune, and the shallow-file race in docs/deployment.md and added the required CHANGELOG.md Unreleased entry.
+execution_id: cc971787-263f-5275-892b-65d06dfca4bd-exec-137-spec-032-docs
+dark-factory-version: dev
 created: "2026-12-30T14:35:00Z"
 queued: "2026-12-30T14:46:40Z"
+started: "2026-12-30T15:28:03Z"
+completed: "2026-12-30T15:40:25Z"
 branch: dark-factory/gc-repack-serialize-shallow
 task: cc971787-263f-5275-892b-65d06dfca4bd
 ---
