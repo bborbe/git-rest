@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.56.3
 
 - fix: retry a push that lost the ref-update race when git reports only `[remote rejected] … (incorrect old value provided)`, as git 2.52 (alpine 3.23) does — it was treated as a permanent failure
 
