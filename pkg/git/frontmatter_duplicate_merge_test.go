@@ -359,7 +359,9 @@ func TestCleanMergeUncollapsibleDuplicateQuarantines(t *testing.T) {
 		t.Fatalf("remote lock fields were not preserved on the canonical: %v\n%s",
 			parsed["lock_id"], canonical)
 	}
-	parents := strings.Fields(mustGit(t, bare, "rev-list", "--parents", "-n", "1", "refs/heads/main"))
+	parents := strings.Fields(
+		mustGit(t, bare, "rev-list", "--parents", "-n", "1", "refs/heads/main"),
+	)
 	if len(parents) != 3 {
 		t.Fatalf("want a two-parent merge commit, got %d fields: %v", len(parents), parents)
 	}
