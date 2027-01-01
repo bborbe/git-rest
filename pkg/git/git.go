@@ -625,14 +625,21 @@ const pushMaxAttempts = 5
 
 // isRetryablePushRejection reports whether git push's combined output is a lost
 // push race — the remote moved after our fetch, so the push was rejected as
-// non-fast-forward or the receive-pack ref update lost the race
-// ("cannot lock ref … but expected …", reported as "incorrect old value
-// provided") — rather than a terminal refusal (auth failure, ruleset, network
-// error, missing remote). Pure so the classifier can be table-tested.
+// non-fast-forward or the receive-pack ref update lost the race — rather than a
+// terminal refusal (auth failure, ruleset, network error, missing remote). Git
+// words the lost ref update differently per version: "cannot lock ref … but
+// expected …", or (git 2.52) only the status line "[remote rejected] …
+// (incorrect old value provided)". Pure so the classifier can be table-tested.
 func isRetryablePushRejection(output string) bool {
 	if strings.Contains(output, "cannot lock ref") &&
 		strings.Contains(output, "but expected") {
 		return true
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "[remote rejected]") &&
+			strings.Contains(line, "(incorrect old value provided)") {
+			return true
+		}
 	}
 	if !strings.Contains(output, "[rejected]") {
 		return false

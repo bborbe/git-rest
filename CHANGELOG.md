@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: retry a push that lost the ref-update race when git reports only `[remote rejected] … (incorrect old value provided)`, as git 2.52 (alpine 3.23) does — it was treated as a permanent failure
+
 ## v0.56.2
 
 - fix: accept an ordinary task write whose lock fields match the working copy from before a pull merge or fast-forward that changed only the lock fields on that path — carrying the remote head's `lock_*` fields into it verbatim (removed when the remote head carries none) — so a start note that read the task file before the pull merge is saved instead of refused `422 LOCK_FIELDS_READONLY`; the pre-merge copy is kept only for paths whose merge changed only lock fields, for at most 60 seconds and 256 paths, a merge that changed any other field or the body records nothing, and a write that really changes a lock field is still refused
