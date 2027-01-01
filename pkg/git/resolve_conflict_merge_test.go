@@ -1076,6 +1076,18 @@ func TestIsRetryablePushRejection(t *testing.T) {
 				"error: failed to push some refs\n",
 			want: true,
 		},
+		{
+			name: "receive-pack ref update race without the cannot-lock line (git 2.52)",
+			output: " ! [remote rejected] main -> main (incorrect old value provided)\n" +
+				"error: failed to push some refs\n",
+			want: true,
+		},
+		{
+			name: "hook decline mentioning incorrect old value",
+			output: "remote: incorrect old value provided\n" +
+				" ! [remote rejected] main -> main (pre-receive hook declined)\n",
+			want: false,
+		},
 	}
 	for _, tc := range cases {
 		if got := isRetryablePushRejection(tc.output); got != tc.want {
